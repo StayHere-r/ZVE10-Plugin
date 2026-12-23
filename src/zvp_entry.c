@@ -4721,22 +4721,30 @@ int _ZN17OBJAVBBCBASECLASS5VdfCh14getPanelAspectERN3VDF34VDF_PRM_DISP_GET_PANEL_
  * ========================================================================== */
 static void quiesce_share_on_suspend(const char *hook_name)
 {
-#if ZVP_FEAT_FILE_SHARE && !defined(ZVP_HOST_TEST)
+#if !defined(ZVP_HOST_TEST)
     if (!__atomic_load_n(&s_is_im_process, __ATOMIC_ACQUIRE) ||
         should_bypass_all() || !g_rt.plugin_active) {
         return;
     }
+#if ZVP_FEAT_WIFI_SHELL
+    if (zvp_wifi_shell_is_wifi_active(&g_rt.wifi_shell)) {
+        zvp_logf("[wifi_shell] suspend hook (%s): quiescing Wi-Fi before suspend",
+                 hook_name ? hook_name : "?");
+        zvp_wifi_shell_quiesce(&g_rt.wifi_shell);
+    }
+#endif
+#if ZVP_FEAT_FILE_SHARE
     bool need = (g_rt.share.state != ZVP_SHARE_OFF) ||
                 g_rt.share.desired_enabled ||
                 g_rt.share.busy ||
                 zvp_share_plat_is_wifi_active();
-    if (!need) {
-        return;
+    if (need) {
+        zvp_logf("[share] suspend hook (%s): quiescing active Wi-Fi before suspend",
+                 hook_name ? hook_name : "?");
+        zvp_share_plat_quiesce();
+        zvp_share_mark_quiesced(&g_rt.share);
     }
-    zvp_logf("[share] suspend hook (%s): quiescing active Wi-Fi before suspend",
-             hook_name ? hook_name : "?");
-    zvp_share_plat_quiesce();
-    zvp_share_mark_quiesced(&g_rt.share);
+#endif
 #else
     (void)hook_name;
 #endif
@@ -4755,6 +4763,19 @@ static void notify_power_suspend_state(bool entering)
         return;
     }
     if (entering) {
+#if ZVP_FEAT_CRAW
+        /* 休眠/OFF 前立即非阻塞停录 W0 DMA 并卸载 LIRO VTable 兜底，避免浅休眠残留导致镜头不收回或唤醒黑屏 */
+        if (g_rt.craw.liro_installed) {
+            g_rt.craw.usb_stream_active = false;
+            if (g_rt.craw.ops.phys_write) {
+                uint32_t zero_rec = 0u;
+                (void)g_rt.craw.ops.phys_write(
+                    ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, rec_state),
+                    &zero_rec, sizeof(zero_rec));
+            }
+            (void)zvp_craw_uninstall_liro(&g_rt.craw);
+        }
+#endif
         __atomic_store_n(&s_saw_suspend_for_resume, true, __ATOMIC_RELEASE);
     } else if (__atomic_exchange_n(&s_saw_suspend_for_resume, false, __ATOMIC_ACQ_REL)) {
         /* 休眠唤醒必定通知色彩引擎等模块重刷硬件 SRAM（避免浅休眠 DRAM 未清零时漏刷 3D LUT） */

@@ -1409,6 +1409,28 @@ static int mod_craw_reset_factory(zvp_runtime_t *rt)
     return rc;
 }
 
+static void mod_craw_power_quiesce(zvp_runtime_t *rt)
+{
+    /* 关机/OFF 首帧立即停录、卸载 LIRO VTable 并归还 100MiB DMM 池，避免拖到唤醒后才释放导致镜头不收回或黑屏 */
+    if (!rt) return;
+    if (!rt->craw.liro_installed && !rt->craw.pool_allocated &&
+        rt->craw.mode == ZVP_CRAW_LIRO_BYPASS && !rt->craw.usb_stream_active) {
+        return;
+    }
+    rt->craw.usb_stream_active = false;
+    (void)zvp_craw_set_mode(&rt->craw, ZVP_CRAW_LIRO_BYPASS);
+}
+
+static void mod_craw_on_resume(zvp_runtime_t *rt, const char *reason)
+{
+    (void)reason;
+    /* 唤醒后若无活跃 USB 拉流会话，安全切回 BYPASS 并卸载 LIRO / 释放 DMM 池，防黑屏/无法录制/USB 异常 */
+    if (rt && (rt->craw.liro_installed || rt->craw.pool_allocated) &&
+        !rt->craw.usb_stream_active) {
+        (void)zvp_craw_set_mode(&rt->craw, ZVP_CRAW_LIRO_BYPASS);
+    }
+}
+
 static void mod_craw_shutdown(zvp_runtime_t *rt)
 {
     (void)zvp_craw_shutdown(&rt->craw);
@@ -1420,6 +1442,8 @@ static const zvp_module_t k_mod_craw = {
     .init             = mod_craw_init,
     .tick             = mod_craw_tick,
     .needs_fast_tick  = mod_craw_needs_fast_tick,
+    .on_power_quiesce = mod_craw_power_quiesce,
+    .on_resume        = mod_craw_on_resume,
     .reset_factory    = mod_craw_reset_factory,
     .shutdown         = mod_craw_shutdown,
 };
@@ -1452,6 +1476,14 @@ static bool mod_wifi_shell_tick(zvp_runtime_t *rt, uint64_t now_ms,
     static char     s_prev_ip[32] = {0};
 
     zvp_wifi_shell_poll(&rt->wifi_shell, now_ms);
+    if (__atomic_load_n(&rt->wifi_shell.quiesced_for_sleep, __ATOMIC_ACQUIRE) &&
+        !rt->wifi_shell.enabled &&
+        rt->wifi_shell.resume_after_ms != 0u &&
+        now_ms >= rt->wifi_shell.resume_after_ms) {
+        rt->wifi_shell.resume_after_ms = 0u;
+        int rc = zvp_wifi_shell_set_enabled(&rt->wifi_shell, true);
+        zvp_logf("[wifi_shell] wake auto-resume rc=%d", rc);
+    }
     if (rt->ui.built && rt->input.menu_visible && rt->ui.active_page == ZVP_PAGE_SYSTEM) {
         if (s_prev_state != rt->wifi_shell.state ||
             s_prev_net   != rt->wifi_shell.net_mode ||
@@ -1467,6 +1499,25 @@ static bool mod_wifi_shell_tick(zvp_runtime_t *rt, uint64_t now_ms,
     return false;
 }
 
+static void mod_wifi_shell_power_quiesce(zvp_runtime_t *rt)
+{
+    if (!rt) return;
+    if (zvp_wifi_shell_is_wifi_active(&rt->wifi_shell)) {
+        zvp_wifi_shell_quiesce(&rt->wifi_shell);
+    }
+}
+
+static void mod_wifi_shell_on_resume(zvp_runtime_t *rt, const char *reason)
+{
+    (void)reason;
+    if (!rt) return;
+    if (__atomic_load_n(&rt->wifi_shell.quiesced_for_sleep, __ATOMIC_ACQUIRE) &&
+        !rt->wifi_shell.enabled) {
+        /* 避开 3s 唤醒静默窗，4s 后再自动重连 WiFi Shell，不与镜头伸出/取景恢复抢 SDIO 与电源 */
+        rt->wifi_shell.resume_after_ms = zvp_monotonic_ms() + 4000u;
+    }
+}
+
 static int mod_wifi_shell_reset_factory(zvp_runtime_t *rt)
 {
     (void)zvp_hal_remove_file(ZVP_WIFI_SHELL_AUTO_FLAG);
@@ -1479,11 +1530,13 @@ static void mod_wifi_shell_shutdown(zvp_runtime_t *rt)
 }
 
 static const zvp_module_t k_mod_wifi_shell = {
-    .name          = "wifi_shell",
-    .init          = mod_wifi_shell_init,
-    .tick          = mod_wifi_shell_tick,
-    .reset_factory = mod_wifi_shell_reset_factory,
-    .shutdown      = mod_wifi_shell_shutdown,
+    .name             = "wifi_shell",
+    .init             = mod_wifi_shell_init,
+    .tick             = mod_wifi_shell_tick,
+    .on_power_quiesce = mod_wifi_shell_power_quiesce,
+    .on_resume        = mod_wifi_shell_on_resume,
+    .reset_factory    = mod_wifi_shell_reset_factory,
+    .shutdown         = mod_wifi_shell_shutdown,
 };
 #endif /* ZVP_FEAT_WIFI_SHELL */
 

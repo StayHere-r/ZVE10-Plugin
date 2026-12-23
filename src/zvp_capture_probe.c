@@ -1853,6 +1853,7 @@ void zvp_capture_probe_drain_logs(void)
     }
 }
 
+#if defined(ZVP_ENABLE_PREREC_PROBE) && ZVP_ENABLE_PREREC_PROBE
 /* ============================================================================
  * P2 (v48): CacheRec / PreRec 只读观察钩子
  * 仅转发并记录调用次数、返回码与入参前若干字, 不修改任何参数与行为。
@@ -2716,3 +2717,4 @@ unsigned long _ZN5MprIf17ClearMovieRecModeEm(void *self, unsigned long a2)
     }
     return rc;
 }
+#endif /* ZVP_ENABLE_PREREC_PROBE */

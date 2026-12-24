@@ -99,6 +99,31 @@ extern "C" {
 #define ZVP_AVCAM_EXT_SPL_CAP_S23   0x6458708Cu /* SplitCapController::slot[23] */
 #define ZVP_AVCAM_EXT_ORIG_SPL_CAP_S23 0x63773D59u
 
+/* HEAD0 (0xF3000478) 清零调用链 .data VTable 槽位 (均调用 0x63d08dc6 -> 0x63d08bf4 -> 0x63d08ae6 -> 0x63d0bfe6) */
+#define ZVP_AVCAM_H478_EE_S20       0x64586F68u /* EEController::slot[20] */
+#define ZVP_AVCAM_ORIG_H478_EE_S20  0x63D091CFu
+
+#define ZVP_AVCAM_H478_SPL_EE_S20   0x645870E8u /* SplitEEController::slot[20] */
+#define ZVP_AVCAM_ORIG_H478_SPL_EE_S20 0x63D091CFu
+
+#define ZVP_AVCAM_H478_DEV_S20      0x64586EF8u /* DevelopController::slot[20] */
+#define ZVP_AVCAM_ORIG_H478_DEV_S20 0x63D08F05u
+
+#define ZVP_AVCAM_H478_NR_S20       0x64586FC8u /* NRController::slot[20] */
+#define ZVP_AVCAM_ORIG_H478_NR_S20  0x63D09595u
+
+#define ZVP_LIRO_H478_EE_S20        0u
+#define ZVP_LIRO_H478_SPL_EE_S20    1u
+#define ZVP_LIRO_H478_DEV_S20       2u
+#define ZVP_LIRO_H478_NR_S20        3u
+#define ZVP_LIRO_H478_COUNT         4u
+
+/* 同步帧启动前置钩子槽位 (位于 EEController::Start 内部，零栈参，用于零竞态同步 0xF3000478) */
+#define ZVP_AVCAM_SYNC_HEAD_S4      0x64587350u /* Camera::CamCore::CamHead::slot[4] */
+#define ZVP_AVCAM_ORIG_SYNC_HEAD_S4 0x63D0BFC9u
+#define ZVP_AVCAM_SYNC_IIF_S4       0x645875D0u /* Camera::CamCore::Iif::slot[4] */
+#define ZVP_AVCAM_ORIG_SYNC_IIF_S4  0x6377684Du
+
 #define ZVP_AVCAM_DFE_ISR_SLOTS     0x64138388u /* 4 * 16B */
 
 /* 运行模式与标志位 */
@@ -237,6 +262,9 @@ typedef struct zvp_liro_dispatch_header {
     uint32_t version;
     uint32_t entries[ZVP_LIRO_TBL_COUNT];
     uint32_t ext_entries[ZVP_LIRO_EXT_COUNT];
+    uint32_t h478_entries[ZVP_LIRO_H478_COUNT];
+    uint32_t sync_head_s4_entry;
+    uint32_t sync_iif_s4_entry;
 } zvp_liro_dispatch_header_t;
 
 typedef struct zvp_craw_dbg {

@@ -520,6 +520,15 @@ int zvp_craw_install_liro(zvp_craw_ctx_t *ctx) {
         }
     } else {
         craw_logf(ctx, "[craw] install_liro: ext v18 hooks skipped for RAW_W0");
+        /* 安装 CamHead::slot[4] 同步帧启动前置钩子，用于零竞态同步 0xF3000478 bit0 */
+        uint32_t pa = ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SYNC_HEAD_S4);
+        uint32_t cur = 0u;
+        uint32_t target = hdr.sync_head_s4_entry;
+        if (target != 0u &&
+            ctx->ops.phys_read(pa, &cur, sizeof(cur)) == 0 &&
+            (cur == ZVP_AVCAM_ORIG_SYNC_HEAD_S4 || is_our_tail_ptr(cur))) {
+            (void)ctx->ops.phys_write(pa, &target, sizeof(target));
+        }
     }
     (void)ctx->ops.phys_write(ZVP_CRAW_DBG_PA + offsetof(zvp_craw_dbg_t, v18_ext_installed_mask),
                               &ext_mask, sizeof(ext_mask));
@@ -580,6 +589,13 @@ int zvp_craw_uninstall_liro(zvp_craw_ctx_t *ctx) {
         uint32_t orig = ext_orig[i] != 0u ? ext_orig[i] : k_ext_hook_slots[i].expected_orig;
         uint32_t pa = ZVP_AVCAM_VMA_TO_PA(k_ext_hook_slots[i].slot_vma);
         (void)ctx->ops.phys_write(pa, &orig, sizeof(orig));
+    }
+    /* 始终还原 CamHead::slot[4] 与 Iif::slot[4] 同步前置钩子 */
+    {
+        uint32_t orig_head = ZVP_AVCAM_ORIG_SYNC_HEAD_S4;
+        uint32_t orig_iif  = ZVP_AVCAM_ORIG_SYNC_IIF_S4;
+        (void)ctx->ops.phys_write(ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SYNC_HEAD_S4), &orig_head, sizeof(orig_head));
+        (void)ctx->ops.phys_write(ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SYNC_IIF_S4),  &orig_iif,  sizeof(orig_iif));
     }
 #if defined(ZVP_CRAW_ENABLE_H478_PROBE) && ZVP_CRAW_ENABLE_H478_PROBE
     for (size_t i = 0; i < ZVP_LIRO_H478_COUNT; ++i) {

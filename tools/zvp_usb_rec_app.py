@@ -35,11 +35,14 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from export_zcr1_media import (
+    ZCR1_ENC_BAYER12_PACKED,
+    ZCR1_ENC_BAYER16,
     ZCR1_ENC_CRAW,
     ZCR1_HDR_BYTES as EXP_HDR_BYTES,
     export_cinemadng_sequence,
     parse_zcr1_header_bytes,
     unpack_arw2_craw_to_u16_array,
+    unpack_bayer12_le_bytes,
 )
 from usb_rec_capture import (
     PID_PC_REMOTE,
@@ -49,7 +52,10 @@ from usb_rec_capture import (
     PTP_TYPE_RESP,
     SONY_VID,
     ZCR1_HDR_BYTES,
+    ZVP_ENC_BAYER12_PACKED,
+    ZVP_ENC_BAYER16,
     ZVP_ENC_CRAW,
+    ZVP_OP_INFO,
     ZVP_OP_PULL_BATCH,
     ZVP_OP_REC_CTRL,
     ZVP_OP_START,
@@ -67,6 +73,7 @@ from usb_rec_capture import (
 APP_NAME = "ZVP-Tool"
 INFO_FLAG_MOVIE_HD30P = 1 << 5
 INFO_FLAG_MODE_VALID = 1 << 6
+HEARTBEAT_INTERVAL_S = 0.9
 
 # 深色主题配色（对齐相机 UI）
 BG_ROOT = "#121417"
@@ -92,7 +99,12 @@ I18N: dict[str, dict[str, str]] = {
         "mode_ssd": "SSD 录制 (未打通)",
         "spec_label": "规格档位",
         "spec_hd30": "HD 30P · 2016×1134 cRAW",
+        "spec_hd30_uncomp": "HD 30P · 2016×1134 无压 12-bit",
         "spec_49k": "4.9K 30 (未打通)",
+        "fmt_label": "RAW 格式",
+        "fmt_uncomp_chk": "无压真 12-bit（4.36 MiB/帧 · 需 USB 3.2，关闭为硬件 cRAW 2.18 MiB/帧）",
+        "fmt_tag_craw": "硬件 cRAW",
+        "fmt_tag_uncomp": "无压真 12-bit",
         "outdir_label": "输出目录",
         "browse": "浏览...",
         "frames_label": "目标帧数",
@@ -123,11 +135,12 @@ I18N: dict[str, dict[str, str]] = {
         "st_connecting": "正在连接 Sony PC Remote (054C:0D97) 并执行 0x9F03 握手...",
         "st_ready": "握手成功 (slots={slots})，可由 PC 点击「开始录制 / 停止录制」",
         "st_not_movie": "已握手，请切到视频档后再点击「开始录制」",
-        "st_recording": "录制中 → {name} (仅 USB 外录，零 SD 卡)",
+        "st_recording": "录制中 [{fmt}] → {name} (仅 USB 外录，零 SD 卡)",
         "st_clip_done": "本段已完成: {name} ({fr} 帧, 丢 {drops}) · 握手保持中，可继续录制",
         "st_no_frame": "未采集到帧，请确认相机处于 HD 30P 视频档",
         "st_rec_err": "录制异常: {err}",
         "st_sess_err": "连接/握手失败: {err}",
+        "st_hb_lost": "心跳断开：相机已拔线、关机或进入休眠，请重新连接握手",
         "warn_not_movie_hs": "⚠ 握手成功，但检测到相机当前非视频档！请把模式键拨到视频档 (HD 30P)",
         "warn_not_movie_rec": "⚠ 相机当前非视频档！请将模式键拨到视频档 (HD 30P)",
         "warn_no_frame_2s": "⚠ 尚未收到图像帧！请确认相机物理模式已切到视频档 (HD 30P)",
@@ -151,7 +164,7 @@ I18N: dict[str, dict[str, str]] = {
         "prev_pick": "选择 ZVP_USB_*.RAW 文件预览首帧",
         "prev_title": "{app} 首帧预览 — {name}",
         "prev_fail_title": "预览失败",
-        "prev_bad_enc": "当前预览仅支持硬件 cRAW (enc=2)，收到 enc={enc}",
+        "prev_bad_enc": "当前预览支持硬件 cRAW (enc=2) 与无压 12-bit (enc=1/12)，收到 enc={enc}",
         "prev_incomplete": "RAW 文件首帧数据不完整",
     },
     "en": {
@@ -162,7 +175,12 @@ I18N: dict[str, dict[str, str]] = {
         "mode_ssd": "SSD Rec (WIP)",
         "spec_label": "Preset",
         "spec_hd30": "HD 30P · 2016×1134 cRAW",
+        "spec_hd30_uncomp": "HD 30P · 2016×1134 Uncomp 12-bit",
         "spec_49k": "4.9K 30 (WIP)",
+        "fmt_label": "RAW Format",
+        "fmt_uncomp_chk": "Uncompressed 12-bit (4.36 MiB/f · USB 3.2; off = HW cRAW 2.18 MiB/f)",
+        "fmt_tag_craw": "HW cRAW",
+        "fmt_tag_uncomp": "Uncomp 12-bit",
         "outdir_label": "Output Dir",
         "browse": "Browse...",
         "frames_label": "Max Frames",
@@ -193,11 +211,12 @@ I18N: dict[str, dict[str, str]] = {
         "st_connecting": "Connecting Sony PC Remote (054C:0D97) & 0x9F03 handshake...",
         "st_ready": "Handshake OK (slots={slots}). Use Start / Stop Rec from PC.",
         "st_not_movie": "Handshaked. Switch camera to Movie mode before recording.",
-        "st_recording": "Recording → {name} (USB only, zero SD card)",
+        "st_recording": "Recording [{fmt}] → {name} (USB only, zero SD card)",
         "st_clip_done": "Saved: {name} ({fr} frames, drops {drops}) · Session kept open",
         "st_no_frame": "No frames captured. Confirm camera is in HD 30P Movie mode.",
         "st_rec_err": "Recording error: {err}",
         "st_sess_err": "Handshake failed: {err}",
+        "st_hb_lost": "Connection lost (camera unplugged, powered off, or slept). Reconnect to resume.",
         "warn_not_movie_hs": "⚠ Handshake OK, but camera is NOT in Movie mode! Switch dial to Movie (HD 30P).",
         "warn_not_movie_rec": "⚠ Camera is NOT in Movie mode! Switch to Movie (HD 30P).",
         "warn_no_frame_2s": "⚠ No image frames received yet! Confirm camera is in Movie mode (HD 30P).",
@@ -221,7 +240,7 @@ I18N: dict[str, dict[str, str]] = {
         "prev_pick": "Select ZVP_USB_*.RAW to preview frame 0",
         "prev_title": "{app} Frame 0 Preview — {name}",
         "prev_fail_title": "Preview Failed",
-        "prev_bad_enc": "Preview only supports HW cRAW (enc=2), got enc={enc}",
+        "prev_bad_enc": "Preview supports HW cRAW (enc=2) and Uncomp 12-bit (enc=1/12), got enc={enc}",
         "prev_incomplete": "Incomplete frame 0 data in RAW file",
     },
 }
@@ -261,22 +280,50 @@ def save_config(cfg: dict) -> None:
         pass
 
 
+def parse_info_mode_flags(flags: int) -> tuple[bool, bool]:
+    """解析 0x9F01 / 0x9F03 返回的 flags -> (mode_valid, is_movie_hd30p)。"""
+    mode_valid = bool(flags & INFO_FLAG_MODE_VALID)
+    is_movie = bool(flags & INFO_FLAG_MOVIE_HD30P) if mode_valid else True
+    return mode_valid, is_movie
+
+
 def decode_craw_preview(raw_path: Path, lang: str = "zh"):
-    """解码 ZVP_USB_*.RAW 第 0 帧 (ARW2 cRAW enc=2) 为 PIL Image 预览。"""
+    """解码 ZVP_USB_*.RAW 第 0 帧 (ARW2 cRAW enc=2 / 无压真 12-bit enc=1,12) 为 PIL Image 预览。"""
     import numpy as np
     from PIL import Image
 
     tr = I18N.get(lang, I18N["zh"])
     with raw_path.open("rb") as f:
         hdr = parse_zcr1_header_bytes(f.read(EXP_HDR_BYTES))
-        if hdr.enc_type != ZCR1_ENC_CRAW:
+        if hdr.enc_type == ZCR1_ENC_CRAW:
+            need = hdr.width * hdr.height
+            frame = f.read(need)
+            if len(frame) != need:
+                raise RuntimeError(tr["prev_incomplete"])
+            u = unpack_arw2_craw_to_u16_array(frame, hdr.width, hdr.height)
+            black, white = 512.0, 16383.0
+        elif hdr.enc_type == ZCR1_ENC_BAYER16:
+            need = hdr.width * hdr.height * 2
+            frame = f.read(need)
+            if len(frame) != need:
+                raise RuntimeError(tr["prev_incomplete"])
+            u = np.frombuffer(frame, dtype="<u2", count=hdr.width * hdr.height).reshape((hdr.height, hdr.width))
+            if int(u.max()) <= 16383:
+                black, white = 512.0, 16383.0
+            else:
+                black, white = 2048.0, 65535.0
+        elif hdr.enc_type == ZCR1_ENC_BAYER12_PACKED:
+            need = (hdr.width * hdr.height * 3 + 1) // 2
+            frame = f.read(need)
+            if len(frame) != need:
+                raise RuntimeError(tr["prev_incomplete"])
+            u16_bytes = unpack_bayer12_le_bytes(frame, hdr.width, hdr.height)
+            u = np.frombuffer(u16_bytes, dtype="<u2", count=hdr.width * hdr.height).reshape((hdr.height, hdr.width))
+            black, white = 128.0, 4095.0
+        else:
             raise RuntimeError(tr["prev_bad_enc"].format(enc=hdr.enc_type))
-        frame = f.read(hdr.width * hdr.height)
-        if len(frame) != hdr.width * hdr.height:
-            raise RuntimeError(tr["prev_incomplete"])
 
-    u = unpack_arw2_craw_to_u16_array(frame, hdr.width, hdr.height)
-    fl = np.clip((u.astype(np.float32) - 512.0) / (16383.0 - 512.0), 0.0, 1.0)
+    fl = np.clip((u.astype(np.float32) - black) / max(white - black, 1.0), 0.0, 1.0)
     rgb = np.clip(
         np.stack(
             [
@@ -302,13 +349,14 @@ class ZvpUsbRecApp:
         self.lang = cfg.get("lang", "zh") if cfg.get("lang") in I18N else "zh"
 
         self.root.title(APP_NAME)
-        self.root.geometry("760x600")
-        self.root.minsize(720, 560)
+        self.root.geometry("760x640")
+        self.root.minsize(720, 600)
         self.root.configure(bg=BG_ROOT)
 
         saved_out = cfg.get("out_dir") or str(default_captures_dir())
         self.out_dir = tk.StringVar(value=saved_out)
         self.max_frames = tk.StringVar(value=str(cfg.get("max_frames", "0")))
+        self.uncomp_12bit = tk.BooleanVar(value=bool(cfg.get("uncomp_12bit", False)))
         self.conn_text = tk.StringVar(value="")
         self.banner_text = tk.StringVar(value="")
         self.status_text = tk.StringVar(value="")
@@ -439,8 +487,36 @@ class ZvpUsbRecApp:
                      font=("Microsoft YaHei UI", 10)),
             "spec_label",
         ).pack(side="left")
-        self._bind_i18n(self._chip(r2, "", active=True, disabled=False), "spec_hd30").pack(side="left", padx=(0, 10))
+        self.chip_spec_hd30 = self._chip(r2, "", active=True, disabled=False)
+        self.chip_spec_hd30.pack(side="left", padx=(0, 10))
         self._bind_i18n(self._chip(r2, "", active=False, disabled=True), "spec_49k").pack(side="left")
+
+        r2b = tk.Frame(cfg, bg=BG_CARD)
+        r2b.pack(fill="x", pady=(6, 2))
+        self._bind_i18n(
+            tk.Label(r2b, text="", width=11, anchor="w", bg=BG_CARD, fg=FG_SUB,
+                     font=("Microsoft YaHei UI", 10)),
+            "fmt_label",
+        ).pack(side="left")
+        self.chk_uncomp = self._bind_i18n(
+            tk.Checkbutton(
+                r2b,
+                text="",
+                variable=self.uncomp_12bit,
+                command=self._on_toggle_uncomp,
+                bg=BG_CARD,
+                fg=FG_TEXT,
+                activebackground=BG_CARD,
+                activeforeground=ACCENT,
+                selectcolor=BG_INPUT,
+                disabledforeground=FG_DIS,
+                highlightthickness=0,
+                font=("Microsoft YaHei UI", 9),
+                anchor="w",
+            ),
+            "fmt_uncomp_chk",
+        )
+        self.chk_uncomp.pack(side="left", fill="x", expand=True)
 
         r3 = tk.Frame(cfg, bg=BG_CARD)
         r3.pack(fill="x", pady=(8, 2))
@@ -588,10 +664,19 @@ class ZvpUsbRecApp:
         self._persist_prefs()
         self._apply_language()
 
+    def _on_toggle_uncomp(self) -> None:
+        self._persist_prefs()
+        self._refresh_spec_chip()
+
+    def _refresh_spec_chip(self) -> None:
+        key = "spec_hd30_uncomp" if self.uncomp_12bit.get() else "spec_hd30"
+        self.chip_spec_hd30.configure(text=self._t(key))
+
     def _apply_language(self) -> None:
         self.btn_lang.configure(text=self._t("lang_btn"))
         for w, key in self._i18n_widgets:
             w.configure(text=self._t(key))
+        self._refresh_spec_chip()
         self._refresh_conn_badge()
         self._sync_buttons()
         if self._banner_key is not None:
@@ -652,12 +737,14 @@ class ZvpUsbRecApp:
             self.btn_connect.configure(state="normal", text=self._t("btn_connect"), bg=ACCENT_BLUE)
             self.btn_rec.configure(state="disabled", text=self._t("btn_rec_start"), bg="#2B3038")
         self.btn_dng.configure(state="disabled" if self.exporting_dng else "normal")
+        self.chk_uncomp.configure(state="disabled" if self.recording else "normal")
 
     def _persist_prefs(self) -> None:
         save_config({
             "lang": self.lang,
             "out_dir": self.out_dir.get().strip(),
             "max_frames": self.max_frames.get().strip() or "0",
+            "uncomp_12bit": bool(self.uncomp_12bit.get()),
         })
 
     def _pick_dir(self) -> None:
@@ -729,7 +816,7 @@ class ZvpUsbRecApp:
         self.var_elapsed.set("00:00.0")
         self.var_latency.set("copy - / usb -")
         self._sync_buttons()
-        self.cmd_q.put(("start_rec", out_dir, limit))
+        self.cmd_q.put(("start_rec", out_dir, limit, bool(self.uncomp_12bit.get())))
 
     def _session_worker(self) -> None:
         dev = None
@@ -757,17 +844,33 @@ class ZvpUsbRecApp:
             started = True
             flags = int(start_info.get("flags", 0))
             slots = int(start_info.get("craw_slots", 0))
-            mode_valid = bool(flags & INFO_FLAG_MODE_VALID)
-            is_movie = bool(flags & INFO_FLAG_MOVIE_HD30P) if mode_valid else True
+            mode_valid, is_movie = parse_info_mode_flags(flags)
             self.ui_q.put(("connected", slots, mode_valid, is_movie, flags))
 
             while True:
-                cmd = self.cmd_q.get()
+                try:
+                    cmd = self.cmd_q.get(timeout=HEARTBEAT_INTERVAL_S)
+                except queue.Empty:
+                    try:
+                        hb_info = send_ptp_info_cmd(dev, ep_out, ep_in, ZVP_OP_INFO, tid, 2000)
+                        tid += 1
+                    except BaseException as hb_exc:
+                        started = False
+                        self.ui_q.put(("heartbeat_lost", str(hb_exc)))
+                        break
+                    hb_flags = int(hb_info.get("flags", 0))
+                    hb_slots = int(hb_info.get("craw_slots", 0))
+                    hb_mode_valid, hb_is_movie = parse_info_mode_flags(hb_flags)
+                    self.ui_q.put(("heartbeat", hb_slots, hb_mode_valid, hb_is_movie, hb_flags))
+                    continue
+
                 if cmd[0] == "disconnect":
                     break
                 if cmd[0] == "start_rec":
-                    _, out_dir, max_frames = cmd
-                    tid = self._run_one_clip(dev, ep_out, ep_in, tid, out_dir, max_frames)
+                    _, out_dir, max_frames, uncomp_12bit = cmd
+                    tid = self._run_one_clip(
+                        dev, ep_out, ep_in, tid, out_dir, max_frames, uncomp_12bit
+                    )
         except BaseException as exc:
             self.ui_q.put(("session_err", str(exc)))
         finally:
@@ -792,6 +895,7 @@ class ZvpUsbRecApp:
         tid: int,
         out_dir: Path,
         max_frames: int,
+        uncomp_12bit: bool = False,
     ) -> int:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         raw_path = out_dir / f"ZVP_USB_{stamp}.RAW"
@@ -800,7 +904,9 @@ class ZvpUsbRecApp:
         captured_frames = 0
         captured_audio = 0
         last_drops = 0
-        meta_w, meta_h, meta_enc, meta_fbytes = 2016, 1134, ZVP_ENC_CRAW, 0
+        expect_enc = ZVP_ENC_BAYER16 if uncomp_12bit else ZVP_ENC_CRAW
+        batch_n = 2 if uncomp_12bit else 4
+        meta_w, meta_h, meta_enc, meta_fbytes = 2016, 1134, expect_enc, 0
         raw_f = None
         wav_f = None
         io_q: queue.Queue = queue.Queue(maxsize=48)
@@ -825,7 +931,9 @@ class ZvpUsbRecApp:
         io_thread = threading.Thread(target=disk_worker, daemon=True)
         err_msg: str | None = None
         try:
-            rc_info = send_ptp_info_cmd(dev, ep_out, ep_in, ZVP_OP_REC_CTRL, tid, 5000, 1, 0)
+            rc_info = send_ptp_info_cmd(
+                dev, ep_out, ep_in, ZVP_OP_REC_CTRL, tid, 5000, 1, 1 if uncomp_12bit else 0
+            )
             tid += 1
             if rc_info["dma_size"] == 0:
                 raise RuntimeError(self._t("err_0909"))
@@ -840,7 +948,8 @@ class ZvpUsbRecApp:
             wav_f.write(build_wav_header(0))
             io_thread.start()
 
-            self.ui_q.put(("status_key", "st_recording", {"name": raw_path.name}))
+            fmt_tag = self._t("fmt_tag_uncomp" if uncomp_12bit else "fmt_tag_craw")
+            self.ui_q.put(("status_key", "st_recording", {"name": raw_path.name, "fmt": fmt_tag}))
             t_start = time.perf_counter()
             t_last_ui = t_start
             total_bytes = 0
@@ -851,7 +960,7 @@ class ZvpUsbRecApp:
                     raise io_err[0]
                 if max_frames > 0 and captured_frames >= max_frames:
                     break
-                dev.write(ep_out, build_ptp_cmd(ZVP_OP_PULL_BATCH, tid, 4, 35), timeout=5000)
+                dev.write(ep_out, build_ptp_cmd(ZVP_OP_PULL_BATCH, tid, batch_n, 35), timeout=5000)
                 cur_tid = tid
                 tid += 1
                 dlen, dtype, _, _, payload = read_ptp_container(dev, ep_in, 1048576, 5000)
@@ -871,7 +980,7 @@ class ZvpUsbRecApp:
                     u_ms = (lflags >> 16) & 0xFF
                     if w > 0 and h > 0:
                         meta_w, meta_h, meta_enc = w, h, enc_type
-                    if frame_bytes > 0 and enc_type == ZVP_ENC_CRAW:
+                    if frame_bytes > 0 and enc_type == expect_enc:
                         io_q.put(("raw", f_slice))
                         meta_fbytes = frame_bytes
                         captured_frames += 1
@@ -963,6 +1072,24 @@ class ZvpUsbRecApp:
                         self._set_status_key("st_ready", slots=slots)
                     self._refresh_conn_badge()
                     self._sync_buttons()
+                elif kind == "heartbeat":
+                    if self.connected and not self.recording:
+                        _, slots, mode_valid, is_movie, _ = msg
+                        prev_not_movie = self._last_mode_valid and not self._last_is_movie
+                        cur_not_movie = mode_valid and not is_movie
+                        self._last_slots = slots
+                        self._last_mode_valid = mode_valid
+                        self._last_is_movie = is_movie
+                        if cur_not_movie:
+                            if not prev_not_movie:
+                                self._set_banner_key("warn_not_movie_hs")
+                                self._set_status_key("st_not_movie")
+                        elif prev_not_movie:
+                            self._set_banner_key(None)
+                            self._set_status_key("st_ready", slots=slots)
+                        self._refresh_conn_badge()
+                elif kind == "heartbeat_lost":
+                    self._set_status_key("st_hb_lost")
                 elif kind == "session_err":
                     self._set_status_key("st_sess_err", err=msg[1])
                     self._banner_key = None

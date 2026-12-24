@@ -637,6 +637,8 @@ static void w0_raw_rec_service(zvp_craw_shm_t *s, zvp_craw_dbg_t *d, uint32_t al
 
     /* Stage 0 -> 1: 确认 CamCore 已上电 (TOP0 >= 0x100) 再碰寄存器 */
     if (d->dfe_ch_pa[5] < 2u) {
+        dcache_inv_mva(&s->flags);
+        dcache_inv_mva(&s->frame_stride);
         uint32_t top0 = *(const volatile uint32_t *)0xF3000000u;
         if ((top0 & 0x3F00u) == 0u) {
             return;
@@ -1521,6 +1523,7 @@ void zvp_spy_dfe_rdc_cfg(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
         /* 仅在 USB 外录/测试置位 SHM->rec_state 时启动/维持 CamCore::W0 + RdcW0 3D 连续环 */
         dcache_inv_mva(&s->rec_state);
         dcache_inv_mva(&s->flags);
+        dcache_inv_mva(&s->frame_stride);
     if (s->rec_state != 0u) {
             w0_raw_rec_service(s, d, 0u);
         } else if (d->dfe_ch_pa[3] == 0x5730u) {

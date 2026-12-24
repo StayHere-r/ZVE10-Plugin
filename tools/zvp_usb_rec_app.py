@@ -905,7 +905,7 @@ class ZvpUsbRecApp:
         captured_audio = 0
         last_drops = 0
         expect_enc = ZVP_ENC_BAYER16 if uncomp_12bit else ZVP_ENC_CRAW
-        batch_n = 2 if uncomp_12bit else 4
+        batch_n = 4
         meta_w, meta_h, meta_enc, meta_fbytes = 2016, 1134, expect_enc, 0
         raw_f = None
         wav_f = None

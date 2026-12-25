@@ -650,7 +650,9 @@ int zvp_craw_set_mode(zvp_craw_ctx_t *ctx, zvp_craw_liro_mode_t mode) {
         uint32_t def_stride = zvp_craw_calc_frame_bytes(ctx->width, ctx->height, ctx->enc_type);
         uint32_t want_stride = ctx->frame_bytes;
         if (mode == ZVP_CRAW_LIRO_RAW_W0 && ctx->frame_bytes == def_stride) {
-            want_stride = 0x0022F000u; /* 2,289,664 B: 容纳 2016x1134 硬件 cRAW (1 B/px, 2,286,144 B) 且 100MiB 池 >=45 槽 */
+            want_stride = (ctx->shm_snap.flags & ZVP_CRAW_FLAG_W0_OPENGATE)
+                              ? ZVP_CRAW_W0_OG_CRAW_STRIDE
+                              : ZVP_CRAW_W0_HD_CRAW_STRIDE;
         } else if (mode == ZVP_CRAW_LIRO_ARM_2K && ctx->mode == ZVP_CRAW_LIRO_RAW_W0) {
             want_stride = def_stride;
         }

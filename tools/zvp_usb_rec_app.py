@@ -73,6 +73,9 @@ from usb_rec_capture import (
 APP_NAME = "ZVP-Tool"
 INFO_FLAG_MOVIE_HD30P = 1 << 5
 INFO_FLAG_MODE_VALID = 1 << 6
+INFO_FLAG_W0_OPENGATE = 1 << 7
+INFO_FLAG_W0_UNCOMP = 1 << 12
+INFO_FLAG_W0_OG24P = 1 << 13
 HEARTBEAT_INTERVAL_S = 0.9
 
 # 深色主题配色（对齐相机 UI）
@@ -98,13 +101,17 @@ I18N: dict[str, dict[str, str]] = {
         "mode_pc": "电脑遥控 (USB · 零 SD 卡)",
         "mode_ssd": "SSD 录制 (未打通)",
         "spec_label": "规格档位",
-        "spec_hd30": "HD 30P · 2016×1134 cRAW",
-        "spec_hd30_uncomp": "HD 30P · 2016×1134 无压 12-bit",
-        "spec_49k": "4.9K 30 (未打通)",
-        "fmt_label": "RAW 格式",
-        "fmt_uncomp_chk": "无压真 12-bit（4.36 MiB/帧 · 需 USB 3.2，关闭为硬件 cRAW 2.18 MiB/帧）",
-        "fmt_tag_craw": "硬件 cRAW",
-        "fmt_tag_uncomp": "无压真 12-bit",
+        "spec_hd30": "HD 30P (2016×1134)",
+        "spec_og30": "3:2 30P (2016×1336)",
+        "spec_og24": "3:2 24P (2016×1336)",
+        "st_preset_ok": "已切换规格: {preset} · {fmt} ({slots}槽)",
+        "st_preset_err": "切换规格失败: {err}",
+        "fmt_label": "编码位深",
+        "fmt_craw": "cRAW",
+        "fmt_raw": "RAW",
+        "fmt_hint": "  (cRAW 2.18/2.57 MiB · RAW 4.36/5.14 MiB)",
+        "fmt_tag_craw": "cRAW",
+        "fmt_tag_uncomp": "RAW",
         "outdir_label": "输出目录",
         "browse": "浏览...",
         "frames_label": "目标帧数",
@@ -164,7 +171,7 @@ I18N: dict[str, dict[str, str]] = {
         "prev_pick": "选择 ZVP_USB_*.RAW 文件预览首帧",
         "prev_title": "{app} 首帧预览 — {name}",
         "prev_fail_title": "预览失败",
-        "prev_bad_enc": "当前预览支持硬件 cRAW (enc=2) 与无压 12-bit (enc=1/12)，收到 enc={enc}",
+        "prev_bad_enc": "当前预览支持 cRAW (enc=2) 与 RAW (enc=1/12)，收到 enc={enc}",
         "prev_incomplete": "RAW 文件首帧数据不完整",
     },
     "en": {
@@ -174,13 +181,17 @@ I18N: dict[str, dict[str, str]] = {
         "mode_pc": "PC Remote (USB · No SD)",
         "mode_ssd": "SSD Rec (WIP)",
         "spec_label": "Preset",
-        "spec_hd30": "HD 30P · 2016×1134 cRAW",
-        "spec_hd30_uncomp": "HD 30P · 2016×1134 Uncomp 12-bit",
-        "spec_49k": "4.9K 30 (WIP)",
-        "fmt_label": "RAW Format",
-        "fmt_uncomp_chk": "Uncompressed 12-bit (4.36 MiB/f · USB 3.2; off = HW cRAW 2.18 MiB/f)",
-        "fmt_tag_craw": "HW cRAW",
-        "fmt_tag_uncomp": "Uncomp 12-bit",
+        "spec_hd30": "HD 30P (2016×1134)",
+        "spec_og30": "3:2 30P (2016×1336)",
+        "spec_og24": "3:2 24P (2016×1336)",
+        "st_preset_ok": "Preset switched: {preset} · {fmt} ({slots} slots)",
+        "st_preset_err": "Preset switch failed: {err}",
+        "fmt_label": "Encoding",
+        "fmt_craw": "cRAW",
+        "fmt_raw": "RAW",
+        "fmt_hint": "  (cRAW 2.18/2.57 MiB · RAW 4.36/5.14 MiB)",
+        "fmt_tag_craw": "cRAW",
+        "fmt_tag_uncomp": "RAW",
         "outdir_label": "Output Dir",
         "browse": "Browse...",
         "frames_label": "Max Frames",
@@ -240,7 +251,7 @@ I18N: dict[str, dict[str, str]] = {
         "prev_pick": "Select ZVP_USB_*.RAW to preview frame 0",
         "prev_title": "{app} Frame 0 Preview — {name}",
         "prev_fail_title": "Preview Failed",
-        "prev_bad_enc": "Preview supports HW cRAW (enc=2) and Uncomp 12-bit (enc=1/12), got enc={enc}",
+        "prev_bad_enc": "Preview supports cRAW (enc=2) and RAW (enc=1/12), got enc={enc}",
         "prev_incomplete": "Incomplete frame 0 data in RAW file",
     },
 }
@@ -376,6 +387,9 @@ class ZvpUsbRecApp:
         self._last_slots = 0
         self._last_mode_valid = False
         self._last_is_movie = True
+        self._last_og_preset = 0  # 0=HD 30P, 1=3:2 30P, 2=3:2 24P
+        self._last_cam_uncomp: bool | None = None
+        self._pending_preset_sync = 0
         self._banner_key: tuple[str, dict] | None = None
         self._status_key: tuple[str, dict] = ("st_idle", {})
         self._usb_state = "none"
@@ -487,9 +501,27 @@ class ZvpUsbRecApp:
                      font=("Microsoft YaHei UI", 10)),
             "spec_label",
         ).pack(side="left")
-        self.chip_spec_hd30 = self._chip(r2, "", active=True, disabled=False)
-        self.chip_spec_hd30.pack(side="left", padx=(0, 10))
-        self._bind_i18n(self._chip(r2, "", active=False, disabled=True), "spec_49k").pack(side="left")
+        self.btn_spec_hd30 = tk.Button(
+            r2, text="", command=lambda: self._on_select_preset(0),
+            relief="flat", padx=12, pady=5, cursor="hand2",
+            font=("Microsoft YaHei UI", 9, "bold"),
+            highlightthickness=1,
+        )
+        self.btn_spec_hd30.pack(side="left", padx=(0, 8))
+        self.btn_spec_og30 = tk.Button(
+            r2, text="", command=lambda: self._on_select_preset(1),
+            relief="flat", padx=12, pady=5, cursor="hand2",
+            font=("Microsoft YaHei UI", 9),
+            highlightthickness=1,
+        )
+        self.btn_spec_og30.pack(side="left", padx=(0, 8))
+        self.btn_spec_og24 = tk.Button(
+            r2, text="", command=lambda: self._on_select_preset(2),
+            relief="flat", padx=12, pady=5, cursor="hand2",
+            font=("Microsoft YaHei UI", 9),
+            highlightthickness=1,
+        )
+        self.btn_spec_og24.pack(side="left")
 
         r2b = tk.Frame(cfg, bg=BG_CARD)
         r2b.pack(fill="x", pady=(6, 2))
@@ -498,25 +530,24 @@ class ZvpUsbRecApp:
                      font=("Microsoft YaHei UI", 10)),
             "fmt_label",
         ).pack(side="left")
-        self.chk_uncomp = self._bind_i18n(
-            tk.Checkbutton(
-                r2b,
-                text="",
-                variable=self.uncomp_12bit,
-                command=self._on_toggle_uncomp,
-                bg=BG_CARD,
-                fg=FG_TEXT,
-                activebackground=BG_CARD,
-                activeforeground=ACCENT,
-                selectcolor=BG_INPUT,
-                disabledforeground=FG_DIS,
-                highlightthickness=0,
-                font=("Microsoft YaHei UI", 9),
-                anchor="w",
-            ),
-            "fmt_uncomp_chk",
+        self.btn_fmt_craw = tk.Button(
+            r2b, text="", command=lambda: self._on_select_uncomp(False),
+            relief="flat", padx=20, pady=5, cursor="hand2",
+            font=("Microsoft YaHei UI", 9, "bold"),
+            highlightthickness=1,
         )
-        self.chk_uncomp.pack(side="left", fill="x", expand=True)
+        self.btn_fmt_craw.pack(side="left", padx=(0, 8))
+        self.btn_fmt_raw = tk.Button(
+            r2b, text="", command=lambda: self._on_select_uncomp(True),
+            relief="flat", padx=20, pady=5, cursor="hand2",
+            font=("Microsoft YaHei UI", 9),
+            highlightthickness=1,
+        )
+        self.btn_fmt_raw.pack(side="left")
+        self._bind_i18n(
+            tk.Label(r2b, text="", bg=BG_CARD, fg=FG_SUB, font=("Microsoft YaHei UI", 9)),
+            "fmt_hint",
+        ).pack(side="left")
 
         r3 = tk.Frame(cfg, bg=BG_CARD)
         r3.pack(fill="x", pady=(8, 2))
@@ -664,13 +695,65 @@ class ZvpUsbRecApp:
         self._persist_prefs()
         self._apply_language()
 
-    def _on_toggle_uncomp(self) -> None:
+    def _on_select_uncomp(self, uncomp: bool) -> None:
+        if self.recording:
+            return
+        self.uncomp_12bit.set(uncomp)
         self._persist_prefs()
         self._refresh_spec_chip()
+        if self.connected:
+            self._pending_preset_sync += 1
+            self.cmd_q.put(("set_preset", self._last_og_preset, uncomp))
+
+    def _on_select_preset(self, preset: int) -> None:
+        if self.recording:
+            return
+        self._last_og_preset = preset
+        self._refresh_spec_chip()
+        if self.connected:
+            self._pending_preset_sync += 1
+            self.cmd_q.put(("set_preset", preset, bool(self.uncomp_12bit.get())))
+
+    def _style_preset_btn(self, btn: tk.Button, active: bool) -> None:
+        if active:
+            btn.configure(
+                bg="#3A2A12", fg=ACCENT, activebackground="#4A3618", activeforeground=ACCENT,
+                font=("Microsoft YaHei UI", 9, "bold"), highlightbackground=ACCENT,
+            )
+        else:
+            btn.configure(
+                bg=BG_INPUT, fg=FG_TEXT, activebackground=BORDER, activeforeground=FG_TEXT,
+                font=("Microsoft YaHei UI", 9, "normal"), highlightbackground=BORDER,
+            )
 
     def _refresh_spec_chip(self) -> None:
-        key = "spec_hd30_uncomp" if self.uncomp_12bit.get() else "spec_hd30"
-        self.chip_spec_hd30.configure(text=self._t(key))
+        self.btn_spec_hd30.configure(text=self._t("spec_hd30"))
+        self.btn_spec_og30.configure(text=self._t("spec_og30"))
+        self.btn_spec_og24.configure(text=self._t("spec_og24"))
+        self._style_preset_btn(self.btn_spec_hd30, self._last_og_preset == 0)
+        self._style_preset_btn(self.btn_spec_og30, self._last_og_preset == 1)
+        self._style_preset_btn(self.btn_spec_og24, self._last_og_preset == 2)
+        unc = bool(self.uncomp_12bit.get())
+        self.btn_fmt_craw.configure(text=self._t("fmt_craw"))
+        self.btn_fmt_raw.configure(text=self._t("fmt_raw"))
+        self._style_preset_btn(self.btn_fmt_craw, not unc)
+        self._style_preset_btn(self.btn_fmt_raw, unc)
+
+    def _sync_cam_spec_flags(self, flags: int) -> None:
+        cam_og = bool(flags & INFO_FLAG_W0_OPENGATE)
+        cam_24 = bool(flags & INFO_FLAG_W0_OG24P)
+        cam_preset = (2 if cam_24 else 1) if cam_og else 0
+        cam_unc = bool(flags & INFO_FLAG_W0_UNCOMP)
+        changed = (cam_preset != self._last_og_preset)
+        self._last_og_preset = cam_preset
+        if self._last_cam_uncomp is None or cam_unc != self._last_cam_uncomp:
+            self._last_cam_uncomp = cam_unc
+            if bool(self.uncomp_12bit.get()) != cam_unc:
+                self.uncomp_12bit.set(cam_unc)
+                self._persist_prefs()
+                changed = True
+        if changed:
+            self._refresh_spec_chip()
 
     def _apply_language(self) -> None:
         self.btn_lang.configure(text=self._t("lang_btn"))
@@ -736,8 +819,13 @@ class ZvpUsbRecApp:
         else:
             self.btn_connect.configure(state="normal", text=self._t("btn_connect"), bg=ACCENT_BLUE)
             self.btn_rec.configure(state="disabled", text=self._t("btn_rec_start"), bg="#2B3038")
+        st = "disabled" if self.recording else "normal"
         self.btn_dng.configure(state="disabled" if self.exporting_dng else "normal")
-        self.chk_uncomp.configure(state="disabled" if self.recording else "normal")
+        self.btn_fmt_craw.configure(state=st)
+        self.btn_fmt_raw.configure(state=st)
+        self.btn_spec_hd30.configure(state=st)
+        self.btn_spec_og30.configure(state=st)
+        self.btn_spec_og24.configure(state=st)
 
     def _persist_prefs(self) -> None:
         save_config({
@@ -866,6 +954,23 @@ class ZvpUsbRecApp:
 
                 if cmd[0] == "disconnect":
                     break
+                if cmd[0] == "set_preset":
+                    _, preset, uncomp_12bit = cmd
+                    p1_mask = (1 if uncomp_12bit else 0) | (2 if preset > 0 else 0) | (4 if preset == 2 else 0)
+                    try:
+                        p_info = send_ptp_info_cmd(
+                            dev, ep_out, ep_in, ZVP_OP_REC_CTRL, tid, 5000, 2, p1_mask
+                        )
+                        tid += 1
+                        p_flags = int(p_info.get("flags", 0))
+                        p_slots = int(p_info.get("craw_slots", 0))
+                        if int(p_info.get("dma_size", 0)) == 0:
+                            self.ui_q.put(("preset_err", "REC_CTRL(2) rejected"))
+                        else:
+                            self.ui_q.put(("preset_ok", preset, uncomp_12bit, p_slots, p_flags))
+                    except BaseException as p_exc:
+                        self.ui_q.put(("preset_err", str(p_exc)))
+                    continue
                 if cmd[0] == "start_rec":
                     _, out_dir, max_frames, uncomp_12bit = cmd
                     tid = self._run_one_clip(
@@ -1032,8 +1137,15 @@ class ZvpUsbRecApp:
                 io_thread.join(timeout=10.0)
             if raw_f is not None:
                 if captured_frames > 0 and meta_fbytes > 0:
+                    rec_dt = max(time.perf_counter() - t_start, 1e-3)
+                    est_fps = captured_frames / rec_dt
+                    fps_num = 30000 if est_fps >= 27.0 else 24000
                     raw_f.seek(0)
-                    raw_f.write(build_zcr1_header(meta_w, meta_h, meta_enc, meta_fbytes, captured_frames, last_drops))
+                    raw_f.write(
+                        build_zcr1_header(
+                            meta_w, meta_h, meta_enc, meta_fbytes, captured_frames, last_drops, fps_num, 1001
+                        )
+                    )
                     raw_f.flush()
                 raw_f.close()
             if wav_f is not None:
@@ -1059,11 +1171,13 @@ class ZvpUsbRecApp:
                 elif kind == "banner_key":
                     self._set_banner_key(msg[1])
                 elif kind == "connected":
-                    _, slots, mode_valid, is_movie, _ = msg
+                    _, slots, mode_valid, is_movie, flags = msg
                     self.connected = True
                     self._last_slots = slots
                     self._last_mode_valid = mode_valid
                     self._last_is_movie = is_movie
+                    self._last_cam_uncomp = None
+                    self._sync_cam_spec_flags(flags)
                     if mode_valid and not is_movie:
                         self._set_banner_key("warn_not_movie_hs")
                         self._set_status_key("st_not_movie")
@@ -1074,12 +1188,14 @@ class ZvpUsbRecApp:
                     self._sync_buttons()
                 elif kind == "heartbeat":
                     if self.connected and not self.recording:
-                        _, slots, mode_valid, is_movie, _ = msg
+                        _, slots, mode_valid, is_movie, hb_flags = msg
                         prev_not_movie = self._last_mode_valid and not self._last_is_movie
                         cur_not_movie = mode_valid and not is_movie
                         self._last_slots = slots
                         self._last_mode_valid = mode_valid
                         self._last_is_movie = is_movie
+                        if self._pending_preset_sync == 0:
+                            self._sync_cam_spec_flags(hb_flags)
                         if cur_not_movie:
                             if not prev_not_movie:
                                 self._set_banner_key("warn_not_movie_hs")
@@ -1094,9 +1210,28 @@ class ZvpUsbRecApp:
                     self._set_status_key("st_sess_err", err=msg[1])
                     self._banner_key = None
                     self._show_banner_text(f"⚠ {msg[1]}")
+                elif kind == "preset_ok":
+                    _, preset, uncomp_12bit, slots, p_flags = msg
+                    if self._pending_preset_sync > 0:
+                        self._pending_preset_sync -= 1
+                    self._last_slots = slots
+                    if self._pending_preset_sync == 0:
+                        self._sync_cam_spec_flags(p_flags)
+                    self._refresh_conn_badge()
+                    p_name = self._t("spec_og24" if preset == 2 else ("spec_og30" if preset == 1 else "spec_hd30"))
+                    f_name = self._t("fmt_tag_uncomp" if uncomp_12bit else "fmt_tag_craw")
+                    self._set_status_key("st_preset_ok", preset=p_name, fmt=f_name, slots=slots)
+                elif kind == "preset_err":
+                    if self._pending_preset_sync > 0:
+                        self._pending_preset_sync -= 1
+                    self._set_status_key("st_preset_err", err=msg[1])
                 elif kind == "disconnected":
                     self.connected = False
                     self.recording = False
+                    self._pending_preset_sync = 0
+                    self._last_og_preset = 0
+                    self._last_cam_uncomp = None
+                    self._refresh_spec_chip()
                     self._set_banner_key(None)
                     self._sync_buttons()
                     self._probe_usb_presence()

@@ -857,6 +857,21 @@ static uint32_t usb_rec_build_flags(const zvp_usb_rec_ctx_t *ctx)
                     flags |= ZVP_USB_REC_INFO_FLAG_MOVIE_HD30P;
                 }
             }
+            if (ctx->craw->liro_installed) {
+                uint32_t shm_flags = 0u;
+                if (ctx->craw->ops.phys_read(ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, flags),
+                                             &shm_flags, sizeof(shm_flags)) == 0) {
+                    if (shm_flags & ZVP_CRAW_FLAG_W0_OPENGATE) {
+                        flags |= ZVP_USB_REC_INFO_FLAG_W0_OPENGATE;
+                    }
+                    if (shm_flags & (1u << 18)) {
+                        flags |= ZVP_USB_REC_INFO_FLAG_W0_UNCOMP;
+                    }
+                }
+            }
+        }
+        if (ctx->get_og_cb && ctx->get_og_cb(ctx->og_user) == 2) {
+            flags |= ZVP_USB_REC_INFO_FLAG_W0_OG24P;
         }
 #endif
     }
@@ -1699,9 +1714,9 @@ static void handle_usb_rec_job(zvp_usb_rec_ctx_t *ctx,
             }
         }
     } else if (opcode == ZVP_USB_REC_OP_REC_CTRL) {
-        /* 纯 USB 外录启停: 直接置 SHM->rec_state=1/0 驱动 ~189Hz CamAif LIRO Hook，全程零 SD 卡接触 */
-        uint32_t want_rec = (p0 != 0u) ? 1u : 0u;
-        uint32_t want_uncomp = (p1 != 0u) ? 1u : 0u;
+        /* 纯 USB 外录控制: p0=0 停录, p0=1 开录, p0=2 仅远程切换规格/编码 (bit0=uncomp, bit1=og, bit2=24p) */
+        uint32_t want_rec = p0;
+        uint32_t want_uncomp = (p1 & 1u) ? 1u : 0u;
         int rc = -1;
         if (ctx->craw && ctx->craw->ops.phys_read && ctx->craw->ops.phys_write) {
             zvp_craw_shm_t shm;
@@ -1709,16 +1724,75 @@ static void handle_usb_rec_job(zvp_usb_rec_ctx_t *ctx,
             if (ctx->craw->ops.phys_read(ZVP_CRAW_SHM_PA, &shm, sizeof(shm)) == 0 &&
                 shm.magic == ZVP_CRAW_SHM_MAGIC &&
                 shm.mode == ZVP_CRAW_LIRO_RAW_W0) {
-                if (want_rec != 0u) {
-                    /* 动态匹配硬件 cRAW (2,289,664 B / 45 槽) 与无压真 12-bit (4,575,232 B / 22 槽) 环步长 */
-                    uint32_t want_stride = want_uncomp ? 0x0045D000u : 0x0022F000u;
+                if (want_rec == 2u) {
+                    if (shm.rec_state != 0u) {
+                        rc = -16; /* 录像中禁止切换规格 */
+                    } else {
+                        uint32_t want_og = (p1 & 2u) ? 1u : 0u;
+                        uint32_t want_24p = (p1 & 4u) ? 1u : 0u;
+                        uint8_t og_preset = want_og ? (want_24p ? 2u : 1u) : 0u;
+                        int og_rc = 0;
+                        if (ctx->set_og_cb) {
+                            og_rc = ctx->set_og_cb(ctx->og_user, og_preset);
+                        }
+                        uint32_t want_w = want_og ? ZVP_CRAW_W0_OG_W : ZVP_CRAW_W0_HD_W;
+                        uint32_t want_h = want_og ? ZVP_CRAW_W0_OG_H : ZVP_CRAW_W0_HD_H;
+                        uint32_t want_stride = want_og
+                                                   ? (want_uncomp ? ZVP_CRAW_W0_OG_UNCOMP_STRIDE : ZVP_CRAW_W0_OG_CRAW_STRIDE)
+                                                   : (want_uncomp ? ZVP_CRAW_W0_HD_UNCOMP_STRIDE : ZVP_CRAW_W0_HD_CRAW_STRIDE);
+                        uint32_t pool_bytes = (ctx->craw->pool_allocated && ctx->craw->block_count > 0u)
+                                                  ? ctx->craw->blocks[0].size
+                                                  : shm.ring_total_bytes;
+                        uint32_t want_slots = (want_stride > 0u) ? (pool_bytes / want_stride) : 0u;
+                        if (og_rc != 0) {
+                            rc = og_rc;
+                        } else if (want_slots < 2u) {
+                            rc = -2;
+                        } else {
+                            uint32_t new_flags = shm.flags;
+                            new_flags = want_og ? (new_flags | ZVP_CRAW_FLAG_W0_OPENGATE)
+                                                : (new_flags & ~ZVP_CRAW_FLAG_W0_OPENGATE);
+                            new_flags = want_uncomp ? (new_flags | (1u << 18))
+                                                    : (new_flags & ~(1u << 18));
+                            (void)ctx->craw->ops.phys_write(
+                                ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, flags),
+                                &new_flags, sizeof(new_flags));
+                            uint32_t ring_geom[2] = { want_stride, want_slots };
+                            (void)ctx->craw->ops.phys_write(
+                                ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, frame_stride),
+                                ring_geom, sizeof(ring_geom));
+                            uint32_t wh[2] = { want_w, want_h };
+                            (void)ctx->craw->ops.phys_write(
+                                ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, target_w),
+                                wh, sizeof(wh));
+                            ctx->craw->frame_bytes = want_stride;
+                            ctx->craw->total_slots = want_slots;
+                            ctx->craw_stride = want_stride;
+                            ctx->craw_slots = want_slots;
+                            rc = 0;
+                        }
+                        usb_rec_logf(ctx, "[usb_rec] REC_CTRL preset=%u uncomp=%u slots=%u stride=0x%x rc=%d",
+                                     (unsigned)og_preset, (unsigned)want_uncomp,
+                                     (unsigned)ctx->craw->total_slots,
+                                     (unsigned)ctx->craw->frame_bytes, rc);
+                    }
+                } else if (want_rec != 0u) {
+                    if (shm.rec_state != 0u) {
+                        /* 防重入: 已在录制中时禁止重复修改 stride/flags，避免运行态几何错乱 */
+                        rc = 0;
+                    } else {
+                    /* 动态匹配 16:9 HD (2016x1134) / 3:2 片门 (2016x1336) 与 cRAW / 无压真 12-bit 环步长 */
+                    uint32_t want_og = (shm.flags & ZVP_CRAW_FLAG_W0_OPENGATE) ? 1u : 0u;
+                    uint32_t want_stride = want_og
+                                               ? (want_uncomp ? ZVP_CRAW_W0_OG_UNCOMP_STRIDE : ZVP_CRAW_W0_OG_CRAW_STRIDE)
+                                               : (want_uncomp ? ZVP_CRAW_W0_HD_UNCOMP_STRIDE : ZVP_CRAW_W0_HD_CRAW_STRIDE);
                     uint32_t pool_bytes = (ctx->craw->pool_allocated && ctx->craw->block_count > 0u)
                                               ? ctx->craw->blocks[0].size
                                               : shm.ring_total_bytes;
                     uint32_t want_slots = (want_stride > 0u) ? (pool_bytes / want_stride) : 0u;
                     if (want_slots < 2u) {
-                        usb_rec_logf(ctx, "[usb_rec] REC_CTRL pool too small for uncomp=%u pool=0x%x stride=0x%x",
-                                     (unsigned)want_uncomp, (unsigned)pool_bytes, (unsigned)want_stride);
+                        usb_rec_logf(ctx, "[usb_rec] REC_CTRL pool too small for og=%u uncomp=%u pool=0x%x stride=0x%x",
+                                     (unsigned)want_og, (unsigned)want_uncomp, (unsigned)pool_bytes, (unsigned)want_stride);
                         rc = -2;
                     } else {
                         uint32_t ring_geom[2] = { want_stride, want_slots };
@@ -1746,6 +1820,7 @@ static void handle_usb_rec_job(zvp_usb_rec_ctx_t *ctx,
                             ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, rec_state),
                             &want_rec, sizeof(want_rec));
                     }
+                    }
                 } else {
                     rc = ctx->craw->ops.phys_write(
                         ZVP_CRAW_SHM_PA + offsetof(zvp_craw_shm_t, rec_state),
@@ -1754,8 +1829,10 @@ static void handle_usb_rec_job(zvp_usb_rec_ctx_t *ctx,
                         usleep(80000u); /* 等待 CamAif Hook 完成 w0_raw_disarm() 与寄存器还原 */
                     }
                 }
-                usb_rec_logf(ctx, "[usb_rec] REC_CTRL rec=%u uncomp=%u slots=%u stride=0x%x rc=%d",
-                             (unsigned)want_rec, (unsigned)want_uncomp,
+                usb_rec_logf(ctx, "[usb_rec] REC_CTRL rec=%u og=%u uncomp=%u slots=%u stride=0x%x rc=%d",
+                             (unsigned)want_rec,
+                             (unsigned)((shm.flags & ZVP_CRAW_FLAG_W0_OPENGATE) ? 1u : 0u),
+                             (unsigned)want_uncomp,
                              (unsigned)ctx->craw->total_slots,
                              (unsigned)ctx->craw->frame_bytes, rc);
             }
@@ -1988,6 +2065,17 @@ void zvp_usb_rec_attach_craw(zvp_usb_rec_ctx_t *ctx, struct zvp_craw_ctx *craw)
 {
     if (!ctx) return;
     ctx->craw = craw;
+}
+
+void zvp_usb_rec_attach_opengate_cb(zvp_usb_rec_ctx_t *ctx,
+                                    int (*set_cb)(void *user, uint8_t og_preset),
+                                    int (*get_cb)(void *user),
+                                    void *user)
+{
+    if (!ctx) return;
+    ctx->set_og_cb = set_cb;
+    ctx->get_og_cb = get_cb;
+    ctx->og_user = user;
 }
 
 int zvp_usb_rec_poll(zvp_usb_rec_ctx_t *ctx, uint64_t now_ms,

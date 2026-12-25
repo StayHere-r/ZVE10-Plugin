@@ -625,11 +625,12 @@ static void w0_raw_rec_service(zvp_craw_shm_t *s, zvp_craw_dbg_t *d, uint32_t al
         s->ring_base_pa == 0u || s->slot_count <= 1u) {
         return;
     }
-    const uint32_t w_px = 2016u;
-    const uint32_t h_px = 1134u;
+    const uint32_t use_og = (s->flags & ZVP_CRAW_FLAG_W0_OPENGATE) ? 1u : 0u;
+    const uint32_t w_px = use_og ? ZVP_CRAW_W0_OG_W : ZVP_CRAW_W0_HD_W;
+    const uint32_t h_px = use_og ? ZVP_CRAW_W0_OG_H : ZVP_CRAW_W0_HD_H;
     const uint32_t use_uncomp = (s->flags & (1u << 18)) ? 1u : 0u;
     const uint32_t wb = use_uncomp ? (w_px * 2u) : w_px;     /* 2016 B (cRAW) or 4032 B (uncomp) */
-    const uint32_t frame_bytes = wb * h_px;                  /* 2,286,144 B or 4,572,288 B */
+    const uint32_t frame_bytes = wb * h_px;                  /* 16:9 或 3:2 片门 */
     if (s->frame_stride < frame_bytes) {
         return;
     }
@@ -654,7 +655,7 @@ static void w0_raw_rec_service(zvp_craw_shm_t *s, zvp_craw_dbg_t *d, uint32_t al
         uint32_t frame_skip = stride - frame_bytes;
         uint32_t total_ring = stride * nslots;
         uint32_t v_wrap = (uint32_t)((int32_t)frame_skip - (int32_t)total_ring);
-        uint32_t v_blks = 71441u; /* (2016 * 1134) / 32 - 1 = 0x11711 */
+        uint32_t v_blks = use_og ? ZVP_CRAW_W0_OG_VBLKS : ZVP_CRAW_W0_HD_VBLKS;
 
         /* 备份现场寄存器 (存入 DBG 预留备份数组, 零 ABI 偏移变更) */
         d->w0_raw_backup[0]  = top0;
@@ -1685,9 +1686,12 @@ void zvp_spy_state_hdl(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
                     s->target_h = 1122u;
                     s->target_enc_type = 0x59565955u; /* 'UYVY' */
                 } else {
-                    /* ZVP_CRAW_LIRO_RAW_W0: 默认 HD 30P 硬件 cRAW (2016x1134, 1B/px -> 0x22F000); bit18 无压 (0x45D000) */
+                    /* ZVP_CRAW_LIRO_RAW_W0: 16:9 HD 30P (2016x1134) 或 3:2 Mode 10 片门 (2016x1336) */
+                    uint32_t use_og = (s->flags & ZVP_CRAW_FLAG_W0_OPENGATE) ? 1u : 0u;
                     uint32_t use_uncomp = (s->flags & (1u << 18)) ? 1u : 0u;
-                    uint32_t min_stride = use_uncomp ? 0x0045D000u : 0x0022F000u;
+                    uint32_t min_stride = use_og
+                                              ? (use_uncomp ? ZVP_CRAW_W0_OG_UNCOMP_STRIDE : ZVP_CRAW_W0_OG_CRAW_STRIDE)
+                                              : (use_uncomp ? ZVP_CRAW_W0_HD_UNCOMP_STRIDE : ZVP_CRAW_W0_HD_CRAW_STRIDE);
                     if (s->frame_stride < min_stride) {
                         s->frame_stride = min_stride;
                     }
@@ -1697,8 +1701,8 @@ void zvp_spy_state_hdl(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
                         rem -= s->frame_stride;
                     }
                     s->slot_count = (slots > 1u) ? slots : 2u;
-                    s->target_w = 2016u;
-                    s->target_h = 1134u;
+                    s->target_w = use_og ? ZVP_CRAW_W0_OG_W : ZVP_CRAW_W0_HD_W;
+                    s->target_h = use_og ? ZVP_CRAW_W0_OG_H : ZVP_CRAW_W0_HD_H;
                     s->target_enc_type = use_uncomp ? 1u : 2u; /* 2=cRAW, 1=BAYER16 */
                 }
                 s->write_seq = 0u;

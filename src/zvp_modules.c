@@ -1365,6 +1365,35 @@ static const zvp_module_t k_mod_input = {
 };
 
 #if ZVP_FEAT_CRAW
+#if ZVP_FEAT_HIRES
+static int usb_rec_set_og_cb(void *user, uint8_t og_preset)
+{
+    zvp_runtime_t *rt = (zvp_runtime_t *)user;
+    if (!rt) return -1;
+    zvp_opengate_mode_t want_og = (og_preset == 2u) ? ZVP_OPENGATE_MODE_BINNING_24P
+                                : (og_preset == 1u) ? ZVP_OPENGATE_MODE_BINNING_30P
+                                                    : ZVP_OPENGATE_MODE_OFF;
+    int rc = 0;
+    if (rt->opengate.mode != want_og) {
+        rc = zvp_opengate_set_mode(&rt->opengate, want_og);
+    }
+    if (rc == 0) {
+        zvp_movie_spec_t want_spec = (og_preset == 2u) ? ZVP_MOVIE_SPEC_HD_24P : ZVP_MOVIE_SPEC_HD_30P;
+        (void)zvp_bridge_sync_movie_rec_preset(want_spec);
+    }
+    return rc;
+}
+
+static int usb_rec_get_og_cb(void *user)
+{
+    const zvp_runtime_t *rt = (const zvp_runtime_t *)user;
+    if (!rt) return 0;
+    if (rt->opengate.mode == ZVP_OPENGATE_MODE_BINNING_24P) return 2;
+    if (rt->opengate.mode == ZVP_OPENGATE_MODE_BINNING_30P) return 1;
+    return 0;
+}
+#endif
+
 static int mod_craw_init(zvp_runtime_t *rt, uint32_t c1_code)
 {
     (void)c1_code;
@@ -1373,6 +1402,9 @@ static int mod_craw_init(zvp_runtime_t *rt, uint32_t c1_code)
     zvp_craw_init(&rt->craw, &craw_ops);
     zvp_usb_rec_init(&rt->usb_rec, craw_ops.log_msg);
     zvp_usb_rec_attach_craw(&rt->usb_rec, &rt->craw);
+#if ZVP_FEAT_HIRES
+    zvp_usb_rec_attach_opengate_cb(&rt->usb_rec, usb_rec_set_og_cb, usb_rec_get_og_cb, rt);
+#endif
     zvp_usb_host_probe_init(&rt->usb_host_probe);
     return 0;
 }
@@ -1383,11 +1415,18 @@ static bool mod_craw_tick(zvp_runtime_t *rt, uint64_t now_ms,
     (void)out_need_overlay_sync;
     if (rt->craw.liro_installed &&
         (rt->ui.active_page == ZVP_PAGE_IMAGING || rt->craw.mode != ZVP_CRAW_LIRO_BYPASS)) {
-        uint32_t prev_wseq = rt->craw.shm_snap.write_seq;
-        uint32_t prev_rec  = rt->craw.shm_snap.rec_state;
+        uint32_t prev_wseq  = rt->craw.shm_snap.write_seq;
+        uint32_t prev_rec   = rt->craw.shm_snap.rec_state;
+        uint32_t prev_flags = rt->craw.shm_snap.flags;
+        uint32_t prev_slots = rt->craw.total_slots;
+        uint8_t  prev_og    = (uint8_t)rt->opengate.mode;
         (void)zvp_craw_poll_telemetry(&rt->craw, now_ms);
         if (rt->ui.built && rt->input.menu_visible && rt->ui.active_page == ZVP_PAGE_IMAGING &&
-            (prev_wseq != rt->craw.shm_snap.write_seq || prev_rec != rt->craw.shm_snap.rec_state)) {
+            (prev_wseq  != rt->craw.shm_snap.write_seq ||
+             prev_rec   != rt->craw.shm_snap.rec_state ||
+             prev_flags != rt->craw.shm_snap.flags ||
+             prev_slots != rt->craw.total_slots ||
+             prev_og    != (uint8_t)rt->opengate.mode)) {
             if (out_need_ui_refresh) *out_need_ui_refresh = true;
         }
     }

@@ -11937,7 +11937,6 @@ int main(void)
         /* INI 序列化与解析往返 */
         sh.cfg.wifi_mode = ZVP_SHARE_WIFI_STA;
         snprintf(sh.cfg.sta_ssid, sizeof(sh.cfg.sta_ssid), "StudioWiFi");
-        snprintf(sh.cfg.localsend_alias, sizeof(sh.cfg.localsend_alias), "My-ZVE10");
         snprintf(sh.cfg.ftp_url, sizeof(sh.cfg.ftp_url), "ftp://192.168.1.9:2121");
         snprintf(sh.cfg.ftp_remote_dir, sizeof(sh.cfg.ftp_remote_dir), "dcim/out");
         sh.cfg.ftp_enabled = 1u;
@@ -11951,7 +11950,6 @@ int main(void)
         assert(zvp_share_config_parse_ini(&parsed, ini, ilen) == 0);
         assert(parsed.wifi_mode == ZVP_SHARE_WIFI_STA);
         assert(strcmp(parsed.sta_ssid, "StudioWiFi") == 0);
-        assert(strcmp(parsed.localsend_alias, "My-ZVE10") == 0);
         assert(parsed.ftp_auto_push == 1u && parsed.ftp_include_raw == 0u);
 
         /* FTP 过滤与 URL 构造 */
@@ -11974,35 +11972,12 @@ int main(void)
         assert(zvp_share_build_etag("A:/DCIM/100MSDCF/DSC0001.JPG", 4097u, e3, sizeof(e3)) > 4u);
         assert(strcmp(e1, e2) == 0 && strcmp(e1, e3) != 0);
 
-        /* LocalSend v2 info / announce JSON 与对端设备表维护 */
+        /* 综合状态 JSON */
         snprintf(sh.active_ip, sizeof(sh.active_ip), "192.168.43.1");
         char jbuf[512];
-        size_t lj = zvp_share_build_localsend_info_json(&sh, jbuf, sizeof(jbuf));
-        assert(lj > 0u && strstr(jbuf, "\"version\":\"2.0\"") != NULL);
-        assert(strstr(jbuf, "\"alias\":\"My-ZVE10\"") != NULL);
-        size_t aj = zvp_share_build_localsend_announce_json(&sh, true, jbuf, sizeof(jbuf));
-        assert(aj > 0u && strstr(jbuf, "\"announce\":true") != NULL);
-        size_t rj = zvp_share_build_localsend_announce_json(&sh, false, jbuf, sizeof(jbuf));
-        assert(rj > 0u && strstr(jbuf, "\"announce\":false") != NULL);
-
-        const char *peer_msg = "{\"alias\":\"iPhone-15\",\"version\":\"2.0\",\"deviceModel\":\"iPhone\","
-                               "\"fingerprint\":\"fp-phone-1\",\"port\":53317,\"protocol\":\"https\",\"announce\":true}";
-        zvp_share_ls_peer_t pr;
-        bool is_ann = false;
-        assert(zvp_share_parse_localsend_peer(peer_msg, strlen(peer_msg), "192.168.43.10", 1000u, &pr, &is_ann));
-        assert(is_ann && strcmp(pr.alias, "iPhone-15") == 0 && strcmp(pr.ip, "192.168.43.10") == 0);
-        assert(pr.port == 53317u && pr.https == 1u);
-        zvp_share_upsert_localsend_peer(&sh, &pr);
-        assert(sh.ls_peer_count == 1u);
-        /* 同一 fingerprint 去重更新不重复计数 */
-        pr.last_seen_ms = 2000u;
-        zvp_share_upsert_localsend_peer(&sh, &pr);
-        assert(sh.ls_peer_count == 1u && sh.ls_peers[0].last_seen_ms == 2000u);
-
         size_t sj = zvp_share_build_status_json(&sh, jbuf, sizeof(jbuf));
         assert(sj > 0u && strstr(jbuf, "\"http_kbps\":") != NULL);
-        assert(strstr(jbuf, "\"localsend_enabled\":1") != NULL);
-        assert(strstr(jbuf, "\"localsend_peers\":1") != NULL);
+        assert(strstr(jbuf, "\"ftp_enabled\":1") != NULL);
 
         /* Issue #145: 超过 512 文件不截断 + FAT 日期解码 + 按拍摄日期倒序混排与日期过滤 */
         {
@@ -12082,7 +12057,6 @@ int main(void)
         sh.busy = true;
         sh.state = ZVP_SHARE_READY;
         sh.http_running = true;
-        sh.ls_running = true;
         sh.ftp_uploading = true;
         snprintf(sh.active_ip, sizeof(sh.active_ip), "192.168.1.49");
         snprintf(sh.active_ssid, sizeof(sh.active_ssid), "B10-2306");
@@ -12090,13 +12064,13 @@ int main(void)
         sh.cfg.wifi_mode = ZVP_SHARE_WIFI_STA;
         zvp_share_mark_quiesced(&sh);
         assert(sh.state == ZVP_SHARE_OFF && !sh.desired_enabled && !sh.busy);
-        assert(!sh.http_running && !sh.ls_running && !sh.ftp_uploading);
-        assert(sh.active_ip[0] == '\0' && sh.active_ssid[0] == '\0' && sh.ls_peer_count == 0u);
+        assert(!sh.http_running && !sh.ftp_uploading);
+        assert(sh.active_ip[0] == '\0' && sh.active_ssid[0] == '\0');
         assert(sh.cfg.wifi_mode == ZVP_SHARE_WIFI_STA && strcmp(sh.cfg.sta_ssid, "B10-2306") == 0);
 
         /* 复位回到默认待机 */
         assert(zvp_share_full_reset(&sh) == 0 && sh.state == ZVP_SHARE_OFF);
-        assert(sh.cfg.wifi_mode == ZVP_SHARE_WIFI_AP && sh.ls_peer_count == 0u);
+        assert(sh.cfg.wifi_mode == ZVP_SHARE_WIFI_AP);
     }
 #endif
     printf("[通过] zvp 全部核心逻辑单元测试通过！\n");

@@ -893,43 +893,6 @@ static bool dispatch_one_request(int cfd, zvp_share_ctx_t *ctx, uint8_t *io_buf,
         size_t slen = zvp_share_build_status_json(ctx, (char *)io_buf, io_cap);
         cont = send_simple_resp(cfd, 200, "OK", "application/json; charset=utf-8",
                                 io_buf, slen, NULL, keep_alive, is_head);
-    } else if (is_get && strcmp(target, "/api/localsend/v2/info") == 0) {
-        if (!ctx->cfg.localsend_enabled) {
-            cont = send_simple_resp(cfd, 404, "Not Found", "text/plain",
-                                    "localsend disabled", 18u, NULL, keep_alive, is_head);
-        } else {
-            size_t ilen = zvp_share_build_localsend_info_json(ctx, (char *)io_buf, io_cap);
-            cont = send_simple_resp(cfd, 200, "OK", "application/json; charset=utf-8",
-                                    io_buf, ilen, NULL, keep_alive, is_head);
-        }
-    } else if (strcmp(method, "POST") == 0 && strcmp(target, "/api/localsend/v2/register") == 0) {
-        if (!ctx->cfg.localsend_enabled) {
-            cont = send_simple_resp(cfd, 404, "Not Found", "text/plain",
-                                    "localsend disabled", 18u, NULL, keep_alive, false);
-        } else {
-            struct sockaddr_in peer_addr;
-            socklen_t plen = (socklen_t)sizeof(peer_addr);
-            char peer_ip[32] = { 0 };
-            memset(&peer_addr, 0, sizeof(peer_addr));
-            if (getpeername(cfd, (struct sockaddr *)&peer_addr, &plen) == 0 &&
-                peer_addr.sin_family == AF_INET) {
-                uint32_t a = ntohl(peer_addr.sin_addr.s_addr);
-                snprintf(peer_ip, sizeof(peer_ip), "%u.%u.%u.%u",
-                         (unsigned)((a >> 24) & 0xFFu), (unsigned)((a >> 16) & 0xFFu),
-                         (unsigned)((a >> 8) & 0xFFu), (unsigned)(a & 0xFFu));
-            }
-            zvp_share_ls_peer_t lsp;
-            char own_fp[64];
-            zvp_share_localsend_fingerprint(ctx, own_fp, sizeof(own_fp));
-            if (zvp_share_parse_localsend_peer(body, body_have, peer_ip, zvp_monotonic_ms(), &lsp, NULL) &&
-                strcmp(lsp.fingerprint, own_fp) != 0) {
-                __atomic_add_fetch(&ctx->ls_rx_count, 1u, __ATOMIC_RELAXED);
-                zvp_share_upsert_localsend_peer(ctx, &lsp);
-            }
-            size_t ilen = zvp_share_build_localsend_info_json(ctx, (char *)io_buf, io_cap);
-            cont = send_simple_resp(cfd, 200, "OK", "application/json; charset=utf-8",
-                                    io_buf, ilen, NULL, keep_alive, false);
-        }
     } else if (is_get && strcmp(target, "/api/media") == 0) {
         char tf[16] = "all";
         char df[16] = { 0 };

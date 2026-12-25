@@ -24,7 +24,7 @@ Tanpa merusak sistem bawaan · Menu transparan minimalis · Bisa kembali ke bawa
 | **Foto** | **Rana Aman (Safety Shutter)** | ✅ | Batas bawah kecepatan rana foto otomatis berdasarkan panjang fokal ekuivalen (terisolasi dari mode video) |
 | **Foto** | **Kunci Rekam (AWB/AE)** | ✅ | 4 mode (`Mati / AWB / AE / AWB+AE`), otomatis mengunci saat rekam & melepas saat berhenti, indikator `AWB-L` kanan atas & kunci manual lewat tuas zoom |
 | **Alat** | **Bracket Fokus / Film & Eksposur Ganda** | ✅ | Bracket fokus otomatis, bracket simulasi film 2/3 foto, dan eksposur ganda di kamera dengan pratinjau bayangan |
-| **Alat** | **Suara Rana & Berbagi File Nirkabel** | ✅ | Kiri: suara bawaan + impor `.WAV`; Kanan: berbagi nirkabel (album HTTP `Semua/JPG/ARW/MP4`, thumbnail MP4 dari `THMBNL` asli, browser akar SD, LocalSend / FTP & 5GHz AP/STA) |
+| **Alat** | **Suara Rana & Berbagi File Nirkabel** | ✅ | Kiri: suara bawaan + impor `.WAV`; Kanan: berbagi nirkabel (album HTTP `Semua/JPG/ARW/MP4`, thumbnail MP4 dari `THMBNL` asli, browser akar SD, FTP & 5GHz AP/STA) |
 | **Kontrol** | **Dial Mode Virtual / Tuas / Lewati S&Q / Sentuh** | ✅ | 25 aksi tuas zoom (termasuk Kunci AWB), Dial Mode Virtual (P/A/S/M & PP), lewati mode S&Q, toggle geser tepi, dan sentuh penuh menu MENU/Fn/Playback asli |
 | **Sistem** | **Putar 180° / 5GHz Wi-Fi / Suhu / Reset Aman** | ✅ | Rotasi layar selfie otomatis 180°, Wi-Fi 5GHz (CN) aktif saat dibutuhkan, info suhu penuh, dan Reset Aman 2x ketuk |
 

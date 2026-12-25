@@ -4786,11 +4786,84 @@ static int mock_og_phys_write(uint32_t pa, const void *in_buf, size_t len)
     return -1;
 }
 
+typedef struct mock_og_tkhd_mem {
+    uintptr_t fake_base;
+    uint8_t   prologue[8];
+    uint32_t *resume_slot;
+    bool      bypassed;
+    uint32_t  seen_w;
+    uint32_t  seen_h;
+    uint32_t  call_cnt;
+} mock_og_tkhd_mem_t;
+
+static mock_og_tkhd_mem_t g_mock_og_tkhd;
+
+static uintptr_t mock_og_find_base(const char *soname)
+{
+    if (soname && strcmp(soname, "libmpr.so") == 0) {
+        return g_mock_og_tkhd.fake_base;
+    }
+    return 0u;
+}
+
+static int mock_og_read_mem(uintptr_t addr, void *out_buf, size_t len)
+{
+    if (!out_buf) return -1;
+    if (g_mock_og_tkhd.fake_base != 0u &&
+        addr == g_mock_og_tkhd.fake_base + ZVP_OPENGATE_LIBMPR_TKHD_OFF &&
+        len == sizeof(g_mock_og_tkhd.prologue)) {
+        memcpy(out_buf, g_mock_og_tkhd.prologue, len);
+        return 0;
+    }
+    return -1;
+}
+
+static int mock_og_write_mem(uintptr_t addr, const void *in_buf, size_t len)
+{
+    if (!in_buf) return -1;
+    if (g_mock_og_tkhd.fake_base != 0u &&
+        addr == g_mock_og_tkhd.fake_base + ZVP_OPENGATE_LIBMPR_TKHD_OFF &&
+        len == sizeof(g_mock_og_tkhd.prologue)) {
+        memcpy(g_mock_og_tkhd.prologue, in_buf, len);
+        return 0;
+    }
+    if (g_mock_og_tkhd.resume_slot &&
+        addr == (uintptr_t)g_mock_og_tkhd.resume_slot &&
+        len == sizeof(uint32_t)) {
+        memcpy(g_mock_og_tkhd.resume_slot, in_buf, len);
+        return 0;
+    }
+    return -1;
+}
+
+static bool mock_og_is_bypassed(void)
+{
+    return g_mock_og_tkhd.bypassed;
+}
+
+static uint32_t mock_og_orig_tkhd_ser(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                      uint8_t *desc, uint32_t a5, uint32_t a6)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a5; (void)a6;
+    g_mock_og_tkhd.call_cnt++;
+    if (desc) {
+        g_mock_og_tkhd.seen_w = (uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_W_OFF]
+                              | ((uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_W_OFF + 1u] << 8)
+                              | ((uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_W_OFF + 2u] << 16)
+                              | ((uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_W_OFF + 3u] << 24);
+        g_mock_og_tkhd.seen_h = (uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_H_OFF]
+                              | ((uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_H_OFF + 1u] << 8)
+                              | ((uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_H_OFF + 2u] << 16)
+                              | ((uint32_t)desc[ZVP_OPENGATE_TKHD_DESC_H_OFF + 3u] << 24);
+    }
+    return 0u;
+}
+
 static void test_opengate_32_modes_and_guards(void)
 {
     uint32_t cnt = 0u;
     const zvp_opengate_site_t *sites = zvp_opengate_get_sites(&cnt);
-    assert(sites != NULL && cnt == ZVP_OPENGATE_SITE_COUNT && cnt == 37u);
+    assert(sites != NULL && cnt == ZVP_OPENGATE_SITE_COUNT && cnt == 26u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(sites[i].pa >= ZVP_OPENGATE_AVCAM_PA_BASE);
         assert(sites[i].len == 2u || sites[i].len == 4u);
@@ -4799,10 +4872,13 @@ static void test_opengate_32_modes_and_guards(void)
         assert(memcmp(sites[i].stock, sites[i].patched, sites[i].len) != 0);
         assert(sites[i].group == ZVP_OPENGATE_GRP_MODE10 ||
                sites[i].group == ZVP_OPENGATE_GRP_TIMING24P ||
-               sites[i].group == ZVP_OPENGATE_GRP_UNCROP);
+               sites[i].group == ZVP_OPENGATE_GRP_SYNCRC32 ||
+               sites[i].group == ZVP_OPENGATE_GRP_LCD_DESQ ||
+               sites[i].group == ZVP_OPENGATE_GRP_SPS_SAR32);
     }
 
     mock_og_reset();
+    memset(&g_mock_og_tkhd, 0, sizeof(g_mock_og_tkhd));
     zvp_opengate_platform_ops_t ops = {
         .phys_read = mock_og_phys_read,
         .phys_write = mock_og_phys_write
@@ -4816,8 +4892,8 @@ static void test_opengate_32_modes_and_guards(void)
     assert(zvp_opengate_sanitize_mode(1u) == ZVP_OPENGATE_MODE_OFF);
     assert(zvp_opengate_sanitize_mode(2u) == ZVP_OPENGATE_MODE_OFF);
     assert(zvp_opengate_sanitize_mode(3u) == ZVP_OPENGATE_MODE_OFF);
-    assert(zvp_opengate_sanitize_mode(4u) == ZVP_OPENGATE_MODE_BINNING_24P);
-    assert(zvp_opengate_sanitize_mode(5u) == ZVP_OPENGATE_MODE_BINNING_30P);
+    assert(zvp_opengate_sanitize_mode(4u) == ZVP_OPENGATE_MODE_OG32_24P);
+    assert(zvp_opengate_sanitize_mode(5u) == ZVP_OPENGATE_MODE_OG32_30P);
     assert(zvp_opengate_sanitize_mode(6u) == ZVP_OPENGATE_MODE_OFF);
     assert(zvp_opengate_sanitize_mode(255u) == ZVP_OPENGATE_MODE_OFF);
 
@@ -4831,68 +4907,158 @@ static void test_opengate_32_modes_and_guards(void)
 
     /* 2. ORIL 头不匹配必须拒绝任何写入 */
     g_mock_og.oril_hdr[0xB8] ^= 0x11u;
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) < 0);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_24P) < 0);
     assert(ctx.last_err == ZVP_OPENGATE_ERR_ORIL_HDR);
     assert(g_mock_og.write_calls == 0u);
     mock_og_reset();
 
     /* 3. preflight 发现异常字节时必须零写入拒绝 */
     g_mock_og.site_buf[2][0] = 0xAAu;
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) < 0);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_24P) < 0);
     assert(ctx.last_err == ZVP_OPENGATE_ERR_PREFLIGHT);
     assert(ctx.last_err_site == 2);
     assert(g_mock_og.write_calls == 0u);
 
-    /* 4. 开启 合并采样 24p：写入 Mode10(13) + Timing24p(4) + Uncrop(20) = 37 处 */
+    /* 4. 开启 OpenGate 3:2 24p：写入 Mode10(13) + Timing24p(4) + SyncRC32(1) + LCD(2) + SPS SAR(6) = 26 处 */
     mock_og_reset();
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) == 0);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_24P) == 0);
     assert(zvp_opengate_is_enabled(&ctx));
-    assert(ctx.mode == ZVP_OPENGATE_MODE_BINNING_24P);
-    assert(ctx.last_written == 37u);
+    assert(ctx.mode == ZVP_OPENGATE_MODE_OG32_24P);
+    assert(ctx.last_written == 26u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(memcmp(g_mock_og.site_buf[i], sites[i].patched, sites[i].len) == 0);
     }
 
-    /* 5. 从 合并采样 24p 切至 合并采样 25/30p：仅恢复 Timing24p(4)，其余保持 */
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_30P) == 0);
-    assert(ctx.mode == ZVP_OPENGATE_MODE_BINNING_30P);
+    /* 5. 从 OpenGate 3:2 24p 切至 25/30p：仅恢复 Timing24p(4)，其余保持 */
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_30P) == 0);
+    assert(ctx.mode == ZVP_OPENGATE_MODE_OG32_30P);
     assert(ctx.last_written == 4u);
     for (uint32_t i = 0u; i < cnt; i++) {
         bool active = (sites[i].group == ZVP_OPENGATE_GRP_MODE10 ||
-                       sites[i].group == ZVP_OPENGATE_GRP_UNCROP);
+                       sites[i].group == ZVP_OPENGATE_GRP_SYNCRC32 ||
+                       sites[i].group == ZVP_OPENGATE_GRP_LCD_DESQ ||
+                       sites[i].group == ZVP_OPENGATE_GRP_SPS_SAR32);
         const uint8_t *exp = active ? sites[i].patched : sites[i].stock;
         assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
     }
 
-    /* 6. 写失败精确回滚至前一个有效状态 (合并采样 25/30p) */
+    /* 6. 写失败精确回滚至前一个有效状态 (OpenGate 3:2 25/30p) */
     g_mock_og.fail_write_site = 14; /* 位于 Group C (TIMING24P: 13..16) */
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) < 0);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_24P) < 0);
     assert(ctx.last_err == ZVP_OPENGATE_ERR_WRITE_ROLLED);
     assert(ctx.last_err_site == 14);
-    assert(ctx.mode == ZVP_OPENGATE_MODE_BINNING_30P);
+    assert(ctx.mode == ZVP_OPENGATE_MODE_OG32_30P);
     for (uint32_t i = 0u; i < cnt; i++) {
         const uint8_t *exp = (sites[i].group == ZVP_OPENGATE_GRP_TIMING24P) ? sites[i].stock : sites[i].patched;
         assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
     }
 
-    /* 7. shutdown 完整还原全部 37 个位点回原厂，且写失败时返回负值并可重试还原 */
+    /* 7. shutdown 完整还原全部位点回原厂，且写失败时返回负值并可重试还原 */
     g_mock_og.fail_write_site = -1;
     assert(zvp_opengate_shutdown(&ctx) == 0);
     assert(!zvp_opengate_is_enabled(&ctx));
     assert(ctx.last_err == ZVP_OPENGATE_ERR_NONE);
-    assert(ctx.last_written == 33u);
+    assert(ctx.last_written == 22u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(memcmp(g_mock_og.site_buf[i], sites[i].stock, sites[i].len) == 0);
     }
 
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) == 0);
-    assert(ctx.last_written == 37u);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_24P) == 0);
+    assert(ctx.last_written == 26u);
     g_mock_og.fail_write_site = 1;
     assert(zvp_opengate_shutdown(&ctx) < 0);
     assert(ctx.last_err == ZVP_OPENGATE_ERR_WRITE_ROLLED);
     g_mock_og.fail_write_site = -1;
     assert(zvp_opengate_shutdown(&ctx) == 0);
-    assert(ctx.last_written == 37u);
+    assert(ctx.last_written == 26u);
+
+    /* 8. libmpr.so tkhd 3:2 DAR (1920x1080 -> 1920x1280) 钩子与纯逻辑判定测试 */
+    assert(!zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OFF, 0u,
+                                                 ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));
+    assert(zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_30P, 0u,
+                                                ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));
+    assert(zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_24P, 1u,
+                                                ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));
+    assert(!zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_30P, 2u,
+                                                 ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));
+    assert(!zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_30P, 0u,
+                                                 0u, 0u, false));
+    assert(!zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_30P, 0u,
+                                                 ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, true));
+
+    static const uint8_t stock_tkhd_prolog[8] = {
+        0x2Du, 0xE9u, 0xF0u, 0x4Fu, 0xB7u, 0xB0u, 0x04u, 0xAFu
+    };
+    memset(&g_mock_og_tkhd, 0, sizeof(g_mock_og_tkhd));
+    g_mock_og_tkhd.fake_base = 0x07100000u;
+    memcpy(g_mock_og_tkhd.prologue, stock_tkhd_prolog, 8u);
+    zvp_opengate_host_set_tkhd_cb(mock_og_orig_tkhd_ser, &g_mock_og_tkhd.resume_slot);
+
+    zvp_opengate_platform_ops_t full_ops = {
+        .phys_read        = mock_og_phys_read,
+        .phys_write       = mock_og_phys_write,
+        .find_module_base = mock_og_find_base,
+        .read_mem         = mock_og_read_mem,
+        .write_mem        = mock_og_write_mem,
+        .is_bypassed      = mock_og_is_bypassed,
+        .log_msg          = NULL
+    };
+
+    /* 序言不匹配必须拒绝挂载 */
+    g_mock_og_tkhd.prologue[0] ^= 0xFFu;
+    zvp_opengate_init(&ctx, &full_ops);
+    assert(!ctx.tkhd_hook_installed);
+
+    /* 序言匹配时挂载成功并填入正确恢复地址 */
+    memcpy(g_mock_og_tkhd.prologue, stock_tkhd_prolog, 8u);
+    assert(zvp_opengate_ensure_tkhd_hook(&ctx) == 0);
+    assert(ctx.tkhd_hook_installed);
+    assert(*g_mock_og_tkhd.resume_slot ==
+           ((uint32_t)(g_mock_og_tkhd.fake_base + ZVP_OPENGATE_LIBMPR_TKHD_OFF + 8u) | 1u));
+
+    /* OFF 态调用透传 1920x1080 不改写 */
+    uint8_t desc[0x68];
+    memset(desc, 0, sizeof(desc));
+    desc[0] = 0u;
+    mock_og_wr32(desc + ZVP_OPENGATE_TKHD_DESC_W_OFF, ZVP_OPENGATE_FP16_1920);
+    mock_og_wr32(desc + ZVP_OPENGATE_TKHD_DESC_H_OFF, ZVP_OPENGATE_FP16_1080);
+    assert(zvp_opengate_hook_tkhd_ser(0u, 0u, 0u, 0u, desc, 0u, 0u) == 0u);
+    assert(g_mock_og_tkhd.seen_w == ZVP_OPENGATE_FP16_1920);
+    assert(g_mock_og_tkhd.seen_h == ZVP_OPENGATE_FP16_1080);
+    assert(ctx.tkhd_hook_rewrites == 0u);
+
+    /* 开启 OpenGate 3:2 后：调用期间改写为 1920x1280，返回后恢复原 desc+0x60 */
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_30P) == 0);
+    assert(zvp_opengate_hook_tkhd_ser(0u, 0u, 0u, 0u, desc, 0u, 0u) == 0u);
+    assert(g_mock_og_tkhd.seen_w == ZVP_OPENGATE_FP16_1920);
+    assert(g_mock_og_tkhd.seen_h == ZVP_OPENGATE_FP16_1280);
+    assert(ctx.tkhd_hook_rewrites == 1u);
+    assert(desc[ZVP_OPENGATE_TKHD_DESC_H_OFF + 2u] == 0x38u &&
+           desc[ZVP_OPENGATE_TKHD_DESC_H_OFF + 3u] == 0x04u);
+
+    /* 音轨/元数据轨 (0x0) 与 bypass 态不得改写 */
+    uint8_t audio_desc[0x68];
+    memset(audio_desc, 0, sizeof(audio_desc));
+    assert(zvp_opengate_hook_tkhd_ser(0u, 0u, 0u, 0u, audio_desc, 0u, 0u) == 0u);
+    assert(g_mock_og_tkhd.seen_w == 0u && g_mock_og_tkhd.seen_h == 0u);
+    assert(ctx.tkhd_hook_rewrites == 1u);
+
+    g_mock_og_tkhd.bypassed = true;
+    assert(zvp_opengate_hook_tkhd_ser(0u, 0u, 0u, 0u, desc, 0u, 0u) == 0u);
+    assert(g_mock_og_tkhd.seen_h == ZVP_OPENGATE_FP16_1080);
+    assert(ctx.tkhd_hook_rewrites == 1u);
+
+    /* 卸载钩子完整还原原厂 8 字节序言 */
+    assert(zvp_opengate_shutdown(&ctx) == 0);
+    zvp_opengate_uninstall_tkhd_hook(&ctx);
+    assert(!ctx.tkhd_hook_installed);
+    assert(memcmp(g_mock_og_tkhd.prologue, stock_tkhd_prolog, 8u) == 0);
+
+    /* 9. Issue #47 试运行熔断标志判定测试 */
+    assert(!zvp_hires_trial_should_downgrade(0u, ZVP_HIRES_MODE_HD_8B_420_100M, ZVP_OPENGATE_MODE_OG32_30P));
+    assert(!zvp_hires_trial_should_downgrade(ZVP_HIRES_TRIAL_FLAG_PENDING, ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_OFF));
+    assert(zvp_hires_trial_should_downgrade(ZVP_HIRES_TRIAL_FLAG_PENDING, ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_OG32_30P));
+    assert(zvp_hires_trial_should_downgrade(ZVP_HIRES_TRIAL_FLAG_PENDING, ZVP_HIRES_MODE_49K_150M, ZVP_OPENGATE_MODE_OFF));
 }
 #endif /* ZVP_FEAT_HIRES */
 

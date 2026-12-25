@@ -205,12 +205,15 @@ static int mod_opengate_init(zvp_runtime_t *rt, uint32_t c1_code)
 
 static int mod_opengate_reset_factory(zvp_runtime_t *rt)
 {
-    return zvp_opengate_shutdown(&rt->opengate);
+    int rc = zvp_opengate_shutdown(&rt->opengate);
+    zvp_opengate_uninstall_tkhd_hook(&rt->opengate);
+    return rc;
 }
 
 static void mod_opengate_shutdown(zvp_runtime_t *rt)
 {
     (void)zvp_opengate_shutdown(&rt->opengate);
+    zvp_opengate_uninstall_tkhd_hook(&rt->opengate);
 }
 
 static const zvp_module_t k_mod_opengate = {

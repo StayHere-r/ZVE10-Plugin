@@ -484,6 +484,9 @@ typedef struct zvp_runtime {
     zvp_hires_ctx_t hires;
     zvp_opengate_ctx_t opengate;
     int32_t movie_sync_rc;
+    /* 高采 / OpenGate 试运行熔断标志：写入高风险位点前落盘，稳定 10s 或正常关机后清除 (Issue #47) */
+    bool     hires_trial_armed;
+    uint64_t hires_trial_armed_ms;
 #endif
 #if ZVP_FEAT_SAFETY_SHUTTER
     zvp_safety_shutter_ctx_t safety;
@@ -627,6 +630,10 @@ bool zvp_runtime_is_bypassed(void);
 bool zvp_runtime_is_power_quiescing(void);
 void zvp_runtime_save_prefs(void);
 void zvp_runtime_reset_prefs(void);
+#if ZVP_FEAT_HIRES
+void zvp_runtime_arm_hires_trial(uint64_t now_ms);
+void zvp_runtime_clear_hires_trial(const char *reason);
+#endif
 int  zvp_runtime_full_reset_cb(void *user_data);
 int  zvp_runtime_sync_zoom_backup(void);
 void zvp_runtime_ui_frame_tick(void);

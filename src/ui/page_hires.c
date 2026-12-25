@@ -301,6 +301,8 @@ static void trigger_hires_disable_all(zvp_runtime_t *rt, const char *src)
         zvp_opengate_set_mode(&rt->opengate, ZVP_OPENGATE_MODE_OFF);
     }
     ui_sync_camera_movie_spec(rt);
+    rt->hires_trial_armed = false;
+    rt->hires_trial_armed_ms = 0u;
     zvp_runtime_save_prefs();
     zvp_logf("[hires] off(%s) -> hires=%u og=%u m_sync=%d", src ? src : "?",
              (unsigned)rt->hires.mode, (unsigned)rt->opengate.mode, (int)rt->movie_sync_rc);
@@ -316,7 +318,13 @@ static void trigger_hires_select_mode(zvp_runtime_t *rt, zvp_hires_mode_t mode, 
     int rc = zvp_hires_set_mode(&rt->hires, mode);
     if (rc == 0) {
         ui_sync_camera_movie_spec(rt);
-        zvp_runtime_save_prefs();
+        if (mode != ZVP_HIRES_MODE_OFF) {
+            zvp_runtime_arm_hires_trial(zvp_monotonic_ms());
+        } else {
+            rt->hires_trial_armed = false;
+            rt->hires_trial_armed_ms = 0u;
+            zvp_runtime_save_prefs();
+        }
     }
     zvp_logf("[hires] select(%s) -> target=%u active=%u rc=%d m_sync=%d",
              src ? src : "?", (unsigned)mode, (unsigned)rt->hires.mode, rc, (int)rt->movie_sync_rc);
@@ -329,8 +337,8 @@ static void trigger_binning_combo_apply(zvp_runtime_t *rt, uint8_t fps,
     if (!rt || (uint32_t)target_hd >= ZVP_HIRES_MODE_COUNT) return;
     zvp_hires_mode_t prev_hr = rt->hires.mode;
     zvp_opengate_mode_t og_target = (fps == 0u)
-                                        ? ZVP_OPENGATE_MODE_BINNING_24P
-                                        : ZVP_OPENGATE_MODE_BINNING_30P;
+                                        ? ZVP_OPENGATE_MODE_OG32_24P
+                                        : ZVP_OPENGATE_MODE_OG32_30P;
     int hrc = zvp_hires_set_mode(&rt->hires, target_hd);
     if (hrc != 0) {
         zvp_ui_refresh(&rt->ui);
@@ -342,9 +350,10 @@ static void trigger_binning_combo_apply(zvp_runtime_t *rt, uint8_t fps,
         return;
     }
     ui_sync_camera_movie_spec(rt);
-    zvp_runtime_save_prefs();
-    zvp_logf("[binning] select(%s) -> og=%u hires=%u", src ? src : "?",
-             (unsigned)rt->opengate.mode, (unsigned)rt->hires.mode);
+    zvp_runtime_arm_hires_trial(zvp_monotonic_ms());
+    zvp_logf("[opengate] select(%s) -> og=%u hires=%u tkhd_hook=%d", src ? src : "?",
+             (unsigned)rt->opengate.mode, (unsigned)rt->hires.mode,
+             rt->opengate.tkhd_hook_installed ? 1 : 0);
     zvp_ui_refresh(&rt->ui);
 }
 
@@ -1327,11 +1336,11 @@ static void imaging_build(zvp_ui_t *ui, lv_obj_t *page)
     lv_obj_t *hr_hint = zvp_ui_make_label(s_img.card_hires,
                                           ZVP_FEAT_CRAW
                                               ? ZVP_TR("按 OK 配置 4.9K/码率 >", "OK: sampling & bitrate >", "OK: lấy mẫu >", "OK: 設定 >", "OK: ตั้งค่า >", "OK: atur sampling >", "按 OK 配置 4.9K/位元速率 >")
-                                              : ZVP_TR("点击或按 OK 配置 4.9K 超采 / 全幅合并 / 码率 >",
-                                                       "Press OK to configure sampling & bitrate >",
-                                                       "Nhấn OK để cấu hình lấy mẫu >",
-                                                       "OKで 4.9K超解像 / ビニング / 帯域を設定 >",
-                                                       "กด OK เพื่อตั้งค่า 4.9K / Binning >", "Tekan OK untuk atur sampling & bitrate >", "點選或按 OK 配置 4.9K 超採 / 全幅合併 / 位元速率 >"),
+                                              : ZVP_TR("点击或按 OK 配置 4.9K 超采 / OpenGate / 码率 >",
+                                                       "Press OK to configure sampling & OpenGate >",
+                                                       "Nhấn OK để cấu hình lấy mẫu / OpenGate >",
+                                                       "OKで 4.9K超解像 / OpenGate / 帯域を設定 >",
+                                                       "กด OK เพื่อตั้งค่า 4.9K / OpenGate >", "Tekan OK untuk atur sampling & OpenGate >", "點選或按 OK 配置 4.9K 超採 / OpenGate / 位元速率 >"),
                                           &zvp_font_zh18, ZVP_COLOR_TEXT_DIS);
     lv_obj_set_pos(hr_hint, 14, top_hint_y);
     if (!ZVP_FEAT_CRAW) {
@@ -1607,7 +1616,7 @@ static void imaging_build(zvp_ui_t *ui, lv_obj_t *page)
         ZVP_TR("原厂关闭", "Stock OFF", "Tắt gốc", "純正 (切)", "เดิม (ปิด)", "Bawaan OFF", "原廠關閉"),
         ZVP_TR("4.9K -> HD", "4.9K -> HD", "4.9K -> HD", "4.9K -> HD", "4.9K -> HD", "4.9K -> HD", "4.9K -> HD"),
         ZVP_TR("4.9K -> 4K", "4.9K -> 4K", "4.9K -> 4K", "4.9K -> 4K", "4.9K -> 4K", "4.9K -> 4K", "4.9K -> 4K"),
-        ZVP_TR("合并 HD", "Binning HD", "Gộp HD", "ビニング HD", "Binning HD", "Binning HD", "合併 HD"),
+        ZVP_TR("OpenGate 3:2", "OpenGate 3:2", "OpenGate 3:2", "OpenGate 3:2", "OpenGate 3:2", "OpenGate 3:2", "OpenGate 3:2"),
     };
     for (int i = 0; i < 4; ++i) {
         lv_obj_t *mb = lv_button_create(s_img.sub_hires);
@@ -1916,7 +1925,7 @@ static void imaging_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
         uint8_t bd = (hires_on && cur_res == 2u) ? cur_depth : 1u;
         uint8_t bf = (hires_on && cur_res == 2u) ? cur_fmt : 1u;
         uint8_t br = (hires_on && cur_res == 2u) ? cur_rate : 0u;
-        snprintf(hr_sum, sizeof(hr_sum), ZVP_TR("全幅合并 %s · %s %s %s", "Binning %s · %s %s %s", "Gộp %s · %s %s %s", "全幅ビニング %s · %s %s %s", "Binning %s · %s %s %s", "Binning %s · %s %s %s", "全幅合併 %s · %s %s %s"),
+        snprintf(hr_sum, sizeof(hr_sum), "OpenGate 3:2 %s · %s %s %s",
                  fps_s, k_d_txt[bd & 1u], k_f_txt[bf & 1u], k_r_txt[br & 3u]);
     } else if (hires_on) {
         snprintf(hr_sum, sizeof(hr_sum), "%s · %s %s %s",
@@ -2299,11 +2308,11 @@ static void imaging_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
             char st[192];
             if (is_off) {
                 snprintf(st, sizeof(st), "%s",
-                         ZVP_TR("当前为原厂默认规格。选择上方 4.9K 超采或全幅合并可解锁高规格选项。",
-                                "Stock movie spec active. Select 4.9K or Binning above to customize.",
+                         ZVP_TR("当前为原厂默认规格。选择上方 4.9K 超采或 OpenGate 可解锁高规格选项。",
+                                "Stock movie spec active. Select 4.9K or OpenGate above to customize.",
                                 "Đang dùng cấu hình gốc.",
-                                "現在は純正仕様です。上の4.9Kまたはビニングで変更できます。",
-                                "ใช้ค่าเดิมอยู่ เลือก 4.9K หรือ Binning ด้านบน", "Spek video bawaan aktif. Pilih 4.9K atau Binning di atas untuk atur.", "當前為原廠預設規格。選擇上方 4.9K 超採或全幅合併可解鎖高規格選項。"));
+                                "現在は純正仕様です。上の4.9KまたはOpenGateで変更できます。",
+                                "ใช้ค่าเดิมอยู่ เลือก 4.9K หรือ OpenGate ด้านบน", "Spek video bawaan aktif. Pilih 4.9K atau OpenGate di atas untuk atur.", "當前為原廠預設規格。選擇上方 4.9K 超採或 OpenGate 可解鎖高規格選項。"));
             } else {
                 const char *pb = (s_img.pick_fmt == 1u)
                     ? ZVP_TR("支持机内回放", "In-cam playback OK", "Xem trên máy OK", "カメラ内再生可", "ดูในกล้องได้", "Putar di kamera OK", "支援機內重播")

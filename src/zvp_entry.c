@@ -793,6 +793,8 @@ void zvp_runtime_save_prefs(void)
 #if ZVP_FEAT_HIRES
     cfg.hires_mode = (uint8_t)g_rt.hires.mode;
     cfg.opengate_mode = (uint8_t)g_rt.opengate.mode;
+    cfg.hires_reserved[0] = g_rt.hires_trial_armed ? ZVP_HIRES_TRIAL_FLAG_PENDING : 0u;
+    cfg.hires_reserved[1] = 0u;
 #endif
 #if ZVP_FEAT_SAFETY_SHUTTER
     cfg.safety_preset = (uint8_t)g_rt.safety.preset;
@@ -863,9 +865,34 @@ void zvp_runtime_save_prefs(void)
     int fd = open(ZVP_PREFS_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) {
         (void)write(fd, &cfg, sizeof(cfg));
+#if ZVP_FEAT_HIRES
+        if (g_rt.hires_trial_armed) {
+            (void)fsync(fd);
+        }
+#endif
         close(fd);
     }
 }
+
+#if ZVP_FEAT_HIRES
+void zvp_runtime_arm_hires_trial(uint64_t now_ms)
+{
+    g_rt.hires_trial_armed = true;
+    g_rt.hires_trial_armed_ms = now_ms;
+    zvp_runtime_save_prefs();
+}
+
+void zvp_runtime_clear_hires_trial(const char *reason)
+{
+    if (!g_rt.hires_trial_armed) {
+        return;
+    }
+    g_rt.hires_trial_armed = false;
+    g_rt.hires_trial_armed_ms = 0u;
+    zvp_runtime_save_prefs();
+    zvp_logf("[hires] trial guard cleared (%s)", reason ? reason : "?");
+}
+#endif
 
 void zvp_runtime_reset_prefs(void)
 {
@@ -1387,6 +1414,9 @@ static void load_prefs_and_apply(void)
     if (!prefs_is_valid_buf(&cfg, n)) {
         return;
     }
+#if ZVP_FEAT_HIRES
+    bool need_resave_prefs = false;
+#endif
 
     zvp_input_set_c1_mode(&g_rt.input,
                           (cfg.c1_mode == (uint8_t)ZVP_C1_MODE_LONG_PRESS)
@@ -1514,27 +1544,50 @@ static void load_prefs_and_apply(void)
 #if ZVP_FEAT_HIRES
     if (s_movie_boot_recovered) {
         /* 上次会话遗留未还原的录像 Backup：已回滚原厂值，本次不再自动套用 hires/opengate */
+        g_rt.hires_trial_armed = false;
+        g_rt.hires_trial_armed_ms = 0u;
         zvp_logf("[hires] boot recovery: keep hires/opengate OFF (prefs mode=%u og=%u ignored)",
                  (unsigned)cfg.hires_mode, (unsigned)cfg.opengate_mode);
-    } else {
-        if (cfg.version >= ZVP_PREFS_VERSION_V7 &&
-            cfg.hires_mode > (uint8_t)ZVP_HIRES_MODE_OFF &&
-            cfg.hires_mode < (uint8_t)ZVP_HIRES_MODE_COUNT) {
+    } else if (cfg.version >= ZVP_PREFS_VERSION_V7 &&
+               zvp_hires_trial_should_downgrade(cfg.hires_reserved[0],
+                                                cfg.hires_mode,
+                                                cfg.opengate_mode)) {
+        /* Issue #47：上次启用高采/OpenGate 试运行期内发生硬复位，本次自动降级为 OFF 避免开机自循环 */
+        g_rt.hires_trial_armed = false;
+        g_rt.hires_trial_armed_ms = 0u;
+        g_rt.hires.mode = ZVP_HIRES_MODE_OFF;
+        g_rt.opengate.mode = ZVP_OPENGATE_MODE_OFF;
+        zvp_logf("[hires] trial guard tripped: previous reset under hires=%u og=%u -> downgraded to OFF",
+                 (unsigned)cfg.hires_mode, (unsigned)cfg.opengate_mode);
+        need_resave_prefs = true;
+    } else if (cfg.version >= ZVP_PREFS_VERSION_V7) {
+        bool want_hires = (cfg.hires_mode > (uint8_t)ZVP_HIRES_MODE_OFF &&
+                           cfg.hires_mode < (uint8_t)ZVP_HIRES_MODE_COUNT);
+        zvp_opengate_mode_t og_mode = zvp_opengate_sanitize_mode(cfg.opengate_mode);
+        bool want_og = (og_mode != ZVP_OPENGATE_MODE_OFF);
+        if (want_hires || want_og) {
+            /* 写入硬件位点前先将试运行标志 fsync 落盘，防止硬复位进入死循环 (Issue #47) */
+            g_rt.hires_trial_armed = true;
+            g_rt.hires_trial_armed_ms = 0u;
+            cfg.hires_reserved[0] = ZVP_HIRES_TRIAL_FLAG_PENDING;
+            size_t wr_len = prefs_expected_size_for_version(cfg.version);
+            if (wr_len > 0u) {
+                (void)plat_bg_write_file(ZVP_PREFS_PATH, &cfg, wr_len);
+            }
+        }
+        if (want_hires) {
             int hrc = zvp_hires_set_mode(&g_rt.hires, (zvp_hires_mode_t)cfg.hires_mode);
             zvp_logf("[hires] restore prefs -> mode=%u rc=%d msg=%s",
                      (unsigned)cfg.hires_mode, hrc, g_rt.hires.status_msg);
         }
-        if (cfg.version >= ZVP_PREFS_VERSION_V7) {
-            zvp_opengate_mode_t og_mode = zvp_opengate_sanitize_mode(cfg.opengate_mode);
-            if (og_mode != ZVP_OPENGATE_MODE_OFF) {
-                int ogrc = zvp_opengate_set_mode(&g_rt.opengate, og_mode);
-                zvp_logf("[opengate] restore prefs -> mode=%u rc=%d msg=%s",
-                         (unsigned)og_mode, ogrc, g_rt.opengate.status_msg);
-            } else if (cfg.opengate_mode != (uint8_t)ZVP_OPENGATE_MODE_OFF) {
-                g_rt.opengate.mode = ZVP_OPENGATE_MODE_OFF;
-                zvp_logf("[opengate] legacy/invalid prefs mode=%u -> reset to OFF",
-                         (unsigned)cfg.opengate_mode);
-            }
+        if (want_og) {
+            int ogrc = zvp_opengate_set_mode(&g_rt.opengate, og_mode);
+            zvp_logf("[opengate] restore prefs -> mode=%u rc=%d msg=%s",
+                     (unsigned)og_mode, ogrc, g_rt.opengate.status_msg);
+        } else if (cfg.opengate_mode != (uint8_t)ZVP_OPENGATE_MODE_OFF) {
+            g_rt.opengate.mode = ZVP_OPENGATE_MODE_OFF;
+            zvp_logf("[opengate] legacy/invalid prefs mode=%u -> reset to OFF",
+                     (unsigned)cfg.opengate_mode);
         }
     }
 #endif
@@ -1660,8 +1713,8 @@ static void load_prefs_and_apply(void)
     }
 #endif
 #if ZVP_FEAT_HIRES
-    if (s_movie_boot_recovered) {
-        /* 固化 hires/opengate=OFF 与 skip_sq=0，避免下次开机按旧 prefs 重新套用 */
+    if (s_movie_boot_recovered || need_resave_prefs) {
+        /* 固化 hires/opengate=OFF 与 trial 标志清理，避免下次开机按旧 prefs 重新套用 */
         zvp_runtime_save_prefs();
     }
 #endif
@@ -1784,9 +1837,11 @@ static void rollback_state_on_gate_block(zvp_gate_status_t st,
 #if ZVP_FEAT_HIRES
         if (has_cfg && cfg.version >= ZVP_PREFS_VERSION_V7 &&
             (cfg.hires_mode != (uint8_t)ZVP_HIRES_MODE_OFF ||
-             cfg.opengate_mode != (uint8_t)ZVP_OPENGATE_MODE_OFF)) {
+             cfg.opengate_mode != (uint8_t)ZVP_OPENGATE_MODE_OFF ||
+             cfg.hires_reserved[0] != 0u)) {
             cfg.hires_mode = (uint8_t)ZVP_HIRES_MODE_OFF;
             cfg.opengate_mode = (uint8_t)ZVP_OPENGATE_MODE_OFF;
+            cfg.hires_reserved[0] = 0u;
             need_rewrite = true;
         }
 #endif
@@ -2092,6 +2147,11 @@ static void zvp_on_process_exit(void)
         return;
     }
     __atomic_store_n(&g_rt.shutting_down, true, __ATOMIC_RELEASE);
+#if ZVP_FEAT_HIRES
+    if (!g_rt.boot_tripped && g_rt.boot_evaluated && g_rt.plugin_active && g_rt.hires_trial_armed) {
+        zvp_runtime_clear_hires_trial("process_exit");
+    }
+#endif
     size_t mod_cnt = 0u;
     const zvp_module_t *const *mods = zvp_modules_get(&mod_cnt);
     for (size_t i = 0u; i < mod_cnt; ++i) {
@@ -2816,6 +2876,16 @@ static void runtime_on_animate_at(uint64_t now)
         zvp_logf("开机看门狗已解除: 插件已稳定运行 %llums",
                  (unsigned long long)(now - g_rt.active_since_ms));
     }
+#if ZVP_FEAT_HIRES
+    /* Issue #47：高采/OpenGate 试运行熔断解除——必须在关菜单回到取景态持续稳定满 10 秒才清除 */
+    if (g_rt.hires_trial_armed && g_rt.guard_cleared && !zvp_runtime_is_power_quiescing()) {
+        if (g_rt.input.menu_visible || g_rt.hires_trial_armed_ms == 0u || now < g_rt.hires_trial_armed_ms) {
+            g_rt.hires_trial_armed_ms = now;
+        } else if ((now - g_rt.hires_trial_armed_ms) >= ZVP_HIRES_TRIAL_HEALTHY_MS) {
+            zvp_runtime_clear_hires_trial("stable_10s");
+        }
+    }
+#endif
 
     /* 输入定时器已在前面（拨盘推进之前）调用 zvp_input_tick 并分发动作 */
     bool mod_ui_refresh = false;

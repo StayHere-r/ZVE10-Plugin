@@ -1205,8 +1205,13 @@ int zvp_bridge_init_opengate_ops(zvp_opengate_platform_ops_t *out_ops)
         return -1;
     }
     memset(out_ops, 0, sizeof(*out_ops));
-    out_ops->phys_read  = zvp_hal_phys_read;
-    out_ops->phys_write = zvp_hal_phys_write;
+    out_ops->phys_read        = zvp_hal_phys_read;
+    out_ops->phys_write       = zvp_hal_phys_write;
+    out_ops->find_module_base = zvp_hal_find_module_base;
+    out_ops->read_mem         = zvp_hal_read_mem;
+    out_ops->write_mem        = zvp_hal_write_mem;
+    out_ops->is_bypassed      = zvp_runtime_is_bypassed;
+    out_ops->log_msg          = zvp_hal_log_msg;
     return 0;
 }
 #endif /* ZVP_FEAT_HIRES */

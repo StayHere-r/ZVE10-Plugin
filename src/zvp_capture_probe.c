@@ -2560,6 +2560,7 @@ unsigned long _ZN5MprIf8RecStartEPNS_14RecTargetParamEm(void *self, const uint32
 #include <pthread.h>
 #include <unistd.h>
 
+#if ZVP_FEAT_VIDEO_META
 static zvp_clip_baseline_t g_p6_base;
 static volatile uint32_t g_p6_base_ready;
 static volatile uint32_t g_p6_thread_busy;
@@ -2603,6 +2604,12 @@ void zvp_p6_on_enterrec(void)
     }
     (void)pthread_detach(th);
 }
+#else
+void zvp_p6_on_enterrec(void)
+{
+    /* ZVP_FEAT_VIDEO_META=OFF 时不链接 m4root 扫描 HAL（修复 Issue #168） */
+}
+#endif /* ZVP_FEAT_VIDEO_META */
 
 static volatile uint32_t g_p6_other_calls;
 

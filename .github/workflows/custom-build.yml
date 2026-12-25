@@ -106,7 +106,7 @@ on:
         type: boolean
         default: false
       feat_craw:
-        description: "[影像/实验] HD 30P 硬件 cRAW USB 外录 (仅限 USB 电脑遥控，禁用 SD 卡)"
+        description: "[影像] HD / 3:2 OpenGate 硬件 cRAW 与无压 12-bit RAW USB 外录 (仅限 USB 电脑遥控，禁用 SD 卡)"
         type: boolean
         default: false
 
